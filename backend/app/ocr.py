@@ -24,6 +24,7 @@ import pymupdf
 
 DPI = 200
 MIN_WORD_CONF = 0.3
+STYLE_MIN_CONF = 0.7  # below this the style CNN's guess for a word is overridden by its neighbours
 
 
 @dataclass
@@ -31,6 +32,8 @@ class Word:
     text: str
     bbox: tuple[float, float, float, float]  # PDF points
     conf: float
+    bold: bool = False
+    italic: bool = False
 
 
 Line = list[Word]
@@ -46,9 +49,9 @@ def _render(page: pymupdf.Page, clip: pymupdf.Rect | None = None) -> np.ndarray:
 # Detector + recogniser pairs, measured on the sample lesson on a 16-thread CPU
 # (scripts/ocr_benchmark.py --all-presets). All read French accents correctly.
 PRESETS = {
-    "fast": ("db_mobilenet_v3_large", "crnn_mobilenet_v3_large"),  # ~1.2 s/page, CER ~0.9%
-    "balanced": ("db_resnet50", "crnn_vgg16_bn"),                  # ~3.8 s/page, CER ~0.7%  (default)
-    "transformer": ("fast_base", "vitstr_small"),                  # ~6.6 s/page, CER ~0.7%  (ViT recogniser)
+    "fast": ("db_mobilenet_v3_large", "crnn_mobilenet_v3_large"),  # ~1.3 s/page, CER ~1.0%
+    "balanced": ("db_resnet50", "crnn_vgg16_bn"),                  # ~3.9 s/page, CER ~0.7%  (default)
+    "transformer": ("fast_base", "vitstr_small"),                  # ~4.9 s/page, CER ~0.4-1.5%  (ViT recogniser)
 }
 
 
@@ -136,7 +139,55 @@ def read_page(page: pymupdf.Page, clip: pymupdf.Rect | None = None) -> list[Bloc
     image = _render(page, clip)
     with _lock:  # the models are not re-entrant
         blocks = eng.read(image, area)
-    return [[[w for w in ln if w.conf >= MIN_WORD_CONF] for ln in b] for b in blocks]
+    blocks = [[[w for w in ln if w.conf >= MIN_WORD_CONF] for ln in b] for b in blocks]
+    _add_styles(blocks, image, area)
+    return blocks
+
+
+def _add_styles(blocks: list[Block], image: np.ndarray, area: pymupdf.Rect) -> None:
+    """Put bold/italic back on OCR words with our font-style CNN (app/style_cnn.py).
+
+    Each word is judged on its own, which is unreliable for tiny tokens ("!", "À"), so a word
+    that is short or uncertain takes the style of its neighbours on the same line.
+    """
+    if os.environ.get("PDF_AUDIO_STYLE_CNN", "on").lower() == "off":
+        return
+    from . import style_cnn
+
+    if not style_cnn.available():
+        return
+    words = [w for b in blocks for ln in b for w in ln]
+    if not words:
+        return
+    k = DPI / 72
+    boxes = [(round((w.bbox[0] - area.x0) * k), round((w.bbox[1] - area.y0) * k),
+              round((w.bbox[2] - area.x0) * k), round((w.bbox[3] - area.y0) * k)) for w in words]
+    for w, (bold, italic, conf) in zip(words, style_cnn.classify_words(image, boxes)):
+        w.bold, w.italic, w.conf_style = bold, italic, conf
+    for b in blocks:
+        for ln in b:
+            _smooth_line(ln)
+
+
+def _smooth_line(line: Line) -> None:
+    def weak(w: Word) -> bool:
+        return sum(c.isalnum() for c in w.text) < 3 or getattr(w, "conf_style", 1.0) < STYLE_MIN_CONF
+
+    for i, w in enumerate(line):
+        if not weak(w):
+            continue
+        left = next((x for x in reversed(line[:i]) if not weak(x)), None)
+        right = next((x for x in line[i + 1:] if not weak(x)), None)
+        # Prefer the side that agrees with the other; otherwise the word it is attached to
+        # (punctuation belongs to the word before it, a short word like "À" to the word after).
+        if left and right and (left.bold, left.italic) == (right.bold, right.italic):
+            src = left
+        elif not any(c.isalnum() for c in w.text):
+            src = left or right
+        else:
+            src = right or left
+        if src:
+            w.bold, w.italic = src.bold, src.italic
 
 
 def text_images(page: pymupdf.Page, min_share: float = 0.15) -> list[pymupdf.Rect]:

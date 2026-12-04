@@ -141,6 +141,7 @@ def document_body_size(doc: pymupdf.Document, sample: int = 40) -> float:
 OCR_FIXES = [
     (re.compile(r"^l(?=['’](?:m|ll|ve|d)\b)"), "I"),  # "l'm" -> "I'm": l and I look alike
     (re.compile(r"^0(?=[a-zA-Z]{2,})"), "O"),  # "0ui" -> "Oui"
+    (re.compile(r"^[/|]$"), "I"),  # a lone "/" or "|" between words is the pronoun I
 ]
 
 
@@ -151,34 +152,61 @@ def _fix_ocr_word(word: str) -> str:
     return word
 
 
+_DESC = set("gjpqyç,;")
+_ASC = set("bdfhiklt0123456789!?'’/()") | set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def _word_size(w) -> float | None:
+    """Estimate a word's font size from its box height, allowing for what it reaches.
+
+    A word box spans from the tallest to the lowest glyph: "know" is only x-height tall,
+    "Words" adds cap height, "voyage" adds descenders, "À" adds an accent above a capital.
+    Dividing by the matching share of the em gives roughly the same size for all of them.
+    """
+    h = w.bbox[3] - w.bbox[1]
+    letters = [c for c in w.text if c.isalnum()]
+    if h <= 0 or not letters:
+        return None
+    accented_cap = any(c.isupper() and c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" for c in letters)
+    accented = any(not c.isascii() for c in letters)
+    top = 0.95 if accented_cap else 0.74 if (accented or any(c in _ASC for c in w.text)) else 0.52
+    bottom = 0.22 if any(c in _DESC for c in w.text) else 0.0
+    return h / (top + bottom)
+
+
 def blocks_from_ocr(ocr_blocks) -> tuple[list[list[Char]], float]:
     """Turn OCR output (blocks > lines > words) into the parser's per-character blocks.
 
     OCR gives word boxes, not character boxes, so each character takes its word's box;
-    highlighting works per line, so that is precise enough. Font size is estimated from
-    the line height. Bold and italic are unknown.
+    highlighting works per line, so that is precise enough. Font size is estimated per word
+    from its height. Bold and italic come from the style CNN when it is installed.
     """
     blocks: list[list[Char]] = []
-    heights: list[float] = []
+    sizes: list[float] = []
     line_no = 100_000  # keep OCR line ids apart from text-layer ones on the same page
     for b in ocr_blocks:
         chars: list[Char] = []
         for ln in b:
             if not ln:
                 continue
-            h = max(w.bbox[3] for w in ln) - min(w.bbox[1] for w in ln)
-            size = round(h * 0.8, 1)
-            heights.append(size)
+            est = [x for x in (_word_size(w) for w in ln) if x]
+            size = round(float(np.median(est)), 1) if est else round((max(w.bbox[3] for w in ln) - min(w.bbox[1] for w in ln)) * 0.8, 1)
+            sizes.append(size)
             if chars and chars[-1].c != "-":
                 chars.append(Char(" ", None, line_no, False, False, size))
             for k, w in enumerate(ln):
+                bold, italic = getattr(w, "bold", False), getattr(w, "italic", False)
                 if k:
-                    chars.append(Char(" ", None, line_no, False, False, size))
-                chars.extend(Char(c, w.bbox, line_no, False, False, size) for c in _fix_ocr_word(w.text))
+                    prev = ln[k - 1]
+                    same = (getattr(prev, "bold", False), getattr(prev, "italic", False)) == (bold, italic)
+                    # a space between two words of one style belongs to that style, so a bold
+                    # "Madame Durand:" stays one run
+                    chars.append(Char(" ", None, line_no, bold and same, italic and same, size))
+                chars.extend(Char(c, w.bbox, line_no, bold, italic, size) for c in _fix_ocr_word(w.text))
             line_no += 1
         if chars:
             blocks.append(chars)
-    body = float(np.median(heights)) if heights else 10.0
+    body = float(np.median(sizes)) if sizes else 10.0
     return blocks, body
 
 

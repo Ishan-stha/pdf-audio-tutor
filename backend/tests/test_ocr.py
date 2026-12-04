@@ -44,3 +44,18 @@ def test_ocr_highlight_boxes_are_on_the_page(scanned):
         assert s.rects
         for x0, y0, x1, y1 in s.rects:
             assert 0 <= x0 < x1 <= script.width + 1 and 0 <= y0 < y1 <= script.height + 1
+
+
+def test_scanned_page_gets_styles_from_the_style_cnn(sample_doc):
+    from app import style_cnn
+
+    if not style_cnn.available():
+        pytest.skip("style CNN weights not available")
+    script, _ = parse_page(sample_doc, 2, ocr=True)
+    speakers = {s.name: s.gender for s in script.speakers}
+    assert speakers.get("Madame Durand") == "f"  # a bold two-word label stays one speaker
+    headings = [s.text for s in script.segments if s.kind == "heading"]
+    assert "Words to know" in headings  # resets the dialogue, so the word list has no speaker
+    words = [s for s in script.segments if s.text == "le voisin"]
+    assert words and words[0].speaker is None
+    assert any(s.style == "italic" and s.lang == "en" for s in script.segments)
