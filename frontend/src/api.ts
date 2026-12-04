@@ -1,0 +1,130 @@
+import type { Book, PageScript } from './types';
+
+const BASE = '/api';
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+type FastApiDetail = string | { msg?: string; loc?: unknown[] }[] | undefined;
+
+function describeStatus(status: number): string {
+  if (status === 404) return 'Not found.';
+  if (status === 413) return 'That file is too large for the server.';
+  if (status === 415) return 'That file type is not supported. Please choose a PDF.';
+  if (status === 422) return 'The server could not process that request.';
+  if (status >= 500) return 'The server ran into a problem. Please try again.';
+  return `Request failed (HTTP ${status}).`;
+}
+
+/** Turn an error response body into a readable sentence. */
+function messageFromBody(body: string, status: number): string {
+  if (!body) return describeStatus(status);
+  try {
+    const parsed = JSON.parse(body) as { detail?: FastApiDetail; message?: string };
+    const detail = parsed.detail;
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (Array.isArray(detail) && detail.length > 0) {
+      return detail.map((d) => d.msg ?? 'Invalid input').join('; ');
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message;
+  } catch {
+    // Not JSON: fall through to plain text, if it is short and not an HTML page.
+    const text = body.trim();
+    if (text.length > 0 && text.length < 300 && !text.startsWith('<')) return text;
+  }
+  return describeStatus(status);
+}
+
+const NETWORK_MESSAGE =
+  'Cannot reach the server. Make sure the backend is running on port 8000, then try again.';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(BASE + path, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError(NETWORK_MESSAGE, 0);
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    // The Vite proxy answers 502/504 with an empty body when the backend is down.
+    if ((res.status === 502 || res.status === 504) && !body) throw new ApiError(NETWORK_MESSAGE, res.status);
+    throw new ApiError(messageFromBody(body, res.status), res.status);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export function listBooks(): Promise<Book[]> {
+  return request<Book[]>('/books');
+}
+
+export function getBook(id: string): Promise<Book> {
+  return request<Book>(`/books/${encodeURIComponent(id)}`);
+}
+
+export function loadSampleBook(): Promise<Book> {
+  return request<Book>('/books/sample', { method: 'POST' });
+}
+
+export function deleteBook(id: string): Promise<void> {
+  return request<void>(`/books/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function getPageScript(id: string, page: number, signal?: AbortSignal): Promise<PageScript> {
+  return request<PageScript>(`/books/${encodeURIComponent(id)}/pages/${page}`, { signal });
+}
+
+export function bookFileUrl(id: string): string {
+  return `${BASE}/books/${encodeURIComponent(id)}/file`;
+}
+
+/**
+ * Upload a PDF. Uses XMLHttpRequest because fetch() cannot report upload progress.
+ * `onProgress` receives a fraction 0..1 (or null when the size is unknown).
+ */
+export function uploadBook(file: File, onProgress?: (fraction: number | null) => void): Promise<Book> {
+  return new Promise<Book>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${BASE}/books`);
+    xhr.responseType = 'text';
+    xhr.upload.onprogress = (e) => {
+      onProgress?.(e.lengthComputable ? e.loaded / e.total : null);
+    };
+    xhr.onerror = () => reject(new ApiError(NETWORK_MESSAGE, 0));
+    xhr.onabort = () => reject(new ApiError('Upload cancelled.', 0));
+    xhr.onload = () => {
+      const body = typeof xhr.responseText === 'string' ? xhr.responseText : '';
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(body) as Book);
+        } catch {
+          reject(new ApiError('The server sent an unexpected response.', xhr.status));
+        }
+        return;
+      }
+      if ((xhr.status === 502 || xhr.status === 504) && !body) {
+        reject(new ApiError(NETWORK_MESSAGE, xhr.status));
+        return;
+      }
+      reject(new ApiError(messageFromBody(body, xhr.status), xhr.status));
+    };
+    const form = new FormData();
+    form.append('file', file, file.name);
+    xhr.send(form);
+  });
+}
+
+/** Readable message for anything thrown by the functions above. */
+export function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return 'Something went wrong.';
+}

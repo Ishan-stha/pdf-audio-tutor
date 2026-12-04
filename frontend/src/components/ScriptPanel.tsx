@@ -1,0 +1,146 @@
+import { memo, useEffect, useRef } from 'react';
+import type { PageScript, Segment } from '../types';
+import { languageName } from '../player/voices';
+import { primaryLang } from '../player/queue';
+import { Spinner } from './Icons';
+
+type Props = {
+  script: PageScript | null;
+  loading: boolean;
+  currentId: string | null;
+  playableIds: ReadonlySet<string>;
+  readPhonetics: boolean;
+  onSelect: (segmentId: string) => void;
+};
+
+function LangBadge({ lang }: { lang: string }) {
+  const code = primaryLang(lang);
+  return (
+    <span
+      className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-metro px-1 text-[0.68rem] font-bold tracking-wide text-white dark:bg-metro-light dark:text-night"
+      title={languageName(code)}
+    >
+      <span aria-hidden="true">{code.toUpperCase()}</span>
+      <span className="sr-only">{languageName(code)}</span>
+    </span>
+  );
+}
+
+const Row = memo(function Row({
+  seg,
+  current,
+  playable,
+  readPhonetics,
+  onSelect,
+}: {
+  seg: Segment;
+  current: boolean;
+  playable: boolean;
+  readPhonetics: boolean;
+  onSelect: (id: string) => void;
+}) {
+  if (seg.kind === 'speaker') {
+    return (
+      <li data-seg-id={seg.id} className="px-2 pt-3 pb-1">
+        <span className="font-display text-sm font-bold tracking-wider text-metro uppercase dark:text-metro-light">
+          {seg.text.replace(/:\s*$/, '')}
+        </span>
+        {seg.gender && (
+          <span className="ml-2 text-xs text-stone-500 dark:text-stone-400">{seg.gender === 'f' ? 'female voice' : 'male voice'}</span>
+        )}
+      </li>
+    );
+  }
+  const skippedPhonetic = seg.kind === 'phonetic' && !readPhonetics;
+  const label = skippedPhonetic ? 'skipped' : !playable ? 'not in this mode' : null;
+  return (
+    <li data-seg-id={seg.id}>
+      <button
+        type="button"
+        onClick={() => onSelect(seg.id)}
+        aria-current={current ? 'true' : undefined}
+        aria-label={`${playable ? 'Play from' : 'Start near'}: ${seg.text}`}
+        className={`flex min-h-11 w-full items-start gap-2 rounded-lg border-l-4 px-2 py-2 text-left text-sm transition-colors ${
+          current
+            ? 'border-signal bg-highlight/60 text-ink dark:bg-highlight/90'
+            : 'border-transparent hover:bg-metro-soft dark:hover:bg-night-3'
+        } ${!playable && !current ? 'opacity-55' : ''}`}
+      >
+        <span className="mt-0.5 shrink-0">
+          <LangBadge lang={seg.lang} />
+        </span>
+        <span className="min-w-0 flex-1">
+          {seg.speaker && (
+            <span className="mr-1 text-xs font-semibold text-metro dark:text-metro-light">{seg.speaker}:</span>
+          )}
+          <span
+            className={`${seg.kind === 'heading' ? 'font-display text-base font-bold' : ''} ${
+              seg.style === 'bold' || seg.style === 'bolditalic' ? 'font-semibold' : ''
+            } ${seg.style === 'italic' || seg.style === 'bolditalic' ? 'italic' : ''} ${skippedPhonetic ? 'line-through' : ''}`}
+          >
+            {seg.text}
+          </span>
+          {label && <span className="ml-2 text-xs whitespace-nowrap text-stone-500 dark:text-stone-400">({label})</span>}
+        </span>
+      </button>
+    </li>
+  );
+});
+
+/** The page's script: every segment in reading order, click to play from one. */
+export function ScriptPanel({ script, loading, currentId, playableIds, readPhonetics, onSelect }: Props) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Scroll only this panel (never the window) to keep the current line visible.
+  useEffect(() => {
+    const box = listRef.current;
+    if (!box || !currentId) return;
+    const item = box.querySelector<HTMLElement>(`[data-seg-id="${CSS.escape(currentId)}"]`);
+    if (!item) return;
+    const top = item.offsetTop;
+    const bottom = top + item.offsetHeight;
+    if (top >= box.scrollTop && bottom <= box.scrollTop + box.clientHeight) return;
+    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: smooth ? 'smooth' : 'auto' });
+  }, [currentId, script]);
+
+  let body;
+  if (loading && !script) {
+    body = (
+      <p className="flex items-center gap-2 p-4 text-sm text-stone-500 dark:text-stone-400">
+        <Spinner size={16} /> Reading the page…
+      </p>
+    );
+  } else if (!script) {
+    body = <p className="p-4 text-sm text-stone-500 dark:text-stone-400">No script for this page.</p>;
+  } else if (script.needs_ocr) {
+    body = (
+      <p className="p-4 text-sm text-stone-600 dark:text-stone-300">
+        This page is a scanned image and OCR found no text on it. Playback skips it.
+      </p>
+    );
+  } else if (script.segments.length === 0) {
+    body = <p className="p-4 text-sm text-stone-600 dark:text-stone-300">This page has no text.</p>;
+  } else {
+    body = (
+      <ol className="flex flex-col gap-0.5 p-2">
+        {script.segments.map((seg) => (
+          <Row
+            key={seg.id}
+            seg={seg}
+            current={seg.id === currentId}
+            playable={playableIds.has(seg.id)}
+            readPhonetics={readPhonetics}
+            onSelect={onSelect}
+          />
+        ))}
+      </ol>
+    );
+  }
+
+  return (
+    <div ref={listRef} className="relative h-full overflow-y-auto overscroll-contain">
+      {body}
+    </div>
+  );
+}

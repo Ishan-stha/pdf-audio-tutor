@@ -1,0 +1,486 @@
+"""Turn one PDF page into a page script: an ordered list of segments to speak.
+
+Pipeline
+1. extract   characters with font style and position (PyMuPDF "rawdict")
+2. runs      group characters into runs of the same style; parentheses become their own run
+3. classify  each run gets a kind (text / heading / phonetic / speaker) and a language
+4. dialogue  speaker labels ("Marc:") attach the lines after them to a speaker
+5. segments  merge neighbouring runs that sound the same, split into sentences,
+             and keep the boxes each segment covers so the viewer can highlight it
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+import numpy as np
+import pymupdf
+
+from . import lang as L
+from .models import PageScript, Segment, Speaker
+from .names import guess_gender
+
+SPEAKER_LABEL = re.compile(r"^\s*((?:[A-ZÀ-Ý][\w’'.\-]*)(?:\s+[A-ZÀ-Ý][\w’'.\-]*){0,2})\s*:\s*")
+NOT_SPEAKERS = {
+    "note", "tip", "remember", "warning", "example", "examples", "answer", "answers", "question", "key",
+    "exercise", "chapter", "part", "figure", "table", "source", "audio", "track", "words", "translation",
+}
+PAGE_NUMBER = re.compile(r"^\s*(?:\d{1,4}|[ivxlcdm]{1,6})\s*$", re.I)
+SENTENCE_END = re.compile(r"(?<=[.!?…])[\"”»)]*\s+(?=[\"“«(¿¡]?[A-ZÀ-Ý0-9])")
+ABBREV = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|St|M|Mme|Mlle|Mgr|etc|vs|No|p|pp|e\.g|i\.e|cf)\.)$")
+
+
+@dataclass
+class Char:
+    c: str
+    bbox: tuple[float, float, float, float] | None  # None for joins we insert between lines
+    line: int
+    bold: bool
+    italic: bool
+    size: float
+    speaker_label: bool = False
+
+
+@dataclass
+class Run:
+    chars: list[Char]
+    block: int
+    bold: bool
+    italic: bool
+    heading: bool
+    paren: bool = False
+    kind: str = "text"
+    lang: str = ""
+    speaker: str | None = None
+    lang_hint: str | None = None  # language found by splitting mixed text (OCR pages have no typography)
+
+    @property
+    def text(self) -> str:
+        return "".join(ch.c for ch in self.chars)
+
+
+@dataclass
+class Carry:
+    """Dialogue state handed from one page to the next."""
+    speaker: str | None = None
+    genders: dict[str, str | None] = field(default_factory=dict)
+
+
+def _style(span: dict) -> tuple[bool, bool]:
+    font = span["font"].lower()
+    bold = bool(span["flags"] & 16) or any(k in font for k in ("bold", "black", "heavy", "semibold"))
+    italic = bool(span["flags"] & 2) or "italic" in font or "oblique" in font
+    return bold, italic
+
+
+def _is_garbage(text: str) -> bool:
+    """A text layer full of replacement or private-use characters is unreadable."""
+    if not text:
+        return False
+    bad = sum(1 for c in text if c == "�" or 0xE000 <= ord(c) <= 0xF8FF)
+    return bad / len(text) > 0.2
+
+
+def extract_blocks(page: pymupdf.Page) -> tuple[list[list[Char]], float]:
+    """Characters per text block, plus the body font size of the page."""
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES & ~pymupdf.TEXT_PRESERVE_LIGATURES
+    raw = page.get_text("rawdict", flags=flags)
+    h = page.rect.height
+    sizes: Counter[float] = Counter()
+    blocks: list[list[Char]] = []
+    line_no = 0
+    for b in raw["blocks"]:
+        if b.get("type") != 0:
+            continue
+        chars: list[Char] = []
+        for ln in b["lines"]:
+            spans = ln["spans"]
+            text = "".join(ch["c"] for s in spans for ch in s["chars"])
+            if not text.strip():
+                continue
+            y0, y1 = ln["bbox"][1], ln["bbox"][3]
+            # Page numbers in the top or bottom margin are not content.
+            if PAGE_NUMBER.match(text) and (y1 < h * 0.09 or y0 > h * 0.91):
+                continue
+            if chars:
+                prev = chars[-1].c
+                if prev != "-" and not prev.isspace():
+                    chars.append(Char(" ", None, line_no, chars[-1].bold, chars[-1].italic, chars[-1].size))
+            for s in spans:
+                bold, italic = _style(s)
+                for ch in s["chars"]:
+                    for c in ch["c"]:  # one Char per code point keeps text and boxes aligned
+                        chars.append(Char(c, tuple(ch["bbox"]), line_no, bold, italic, s["size"]))
+                        if c.strip():
+                            sizes[round(s["size"], 1)] += 1
+            line_no += 1
+        if chars:
+            blocks.append(chars)
+    body = sizes.most_common(1)[0][0] if sizes else 10.0
+    return blocks, body
+
+
+def document_body_size(doc: pymupdf.Document, sample: int = 40) -> float:
+    """The font size most text in the document uses, from up to `sample` evenly spread pages.
+
+    Measured per document, not per page: a page that is mostly a small-print dialogue box
+    would otherwise make its normal text look like headings.
+    """
+    sizes: Counter[float] = Counter()
+    n = doc.page_count
+    step = max(1, n // sample)
+    for i in range(0, n, step):
+        for b in doc[i].get_text("dict")["blocks"]:
+            for ln in b.get("lines", []):
+                for s in ln["spans"]:
+                    sizes[round(s["size"], 1)] += len(s["text"].strip())
+    return sizes.most_common(1)[0][0] if sizes else 10.0
+
+
+OCR_FIXES = [
+    (re.compile(r"^l(?=['’](?:m|ll|ve|d)\b)"), "I"),  # "l'm" -> "I'm": l and I look alike
+    (re.compile(r"^0(?=[a-zA-Z]{2,})"), "O"),  # "0ui" -> "Oui"
+]
+
+
+def _fix_ocr_word(word: str) -> str:
+    """Correct a few common OCR confusions. Keeps the length, so character boxes stay aligned."""
+    for pat, rep in OCR_FIXES:
+        word = pat.sub(rep, word)
+    return word
+
+
+def blocks_from_ocr(ocr_blocks) -> tuple[list[list[Char]], float]:
+    """Turn OCR output (blocks > lines > words) into the parser's per-character blocks.
+
+    OCR gives word boxes, not character boxes, so each character takes its word's box;
+    highlighting works per line, so that is precise enough. Font size is estimated from
+    the line height. Bold and italic are unknown.
+    """
+    blocks: list[list[Char]] = []
+    heights: list[float] = []
+    line_no = 100_000  # keep OCR line ids apart from text-layer ones on the same page
+    for b in ocr_blocks:
+        chars: list[Char] = []
+        for ln in b:
+            if not ln:
+                continue
+            h = max(w.bbox[3] for w in ln) - min(w.bbox[1] for w in ln)
+            size = round(h * 0.8, 1)
+            heights.append(size)
+            if chars and chars[-1].c != "-":
+                chars.append(Char(" ", None, line_no, False, False, size))
+            for k, w in enumerate(ln):
+                if k:
+                    chars.append(Char(" ", None, line_no, False, False, size))
+                chars.extend(Char(c, w.bbox, line_no, False, False, size) for c in _fix_ocr_word(w.text))
+            line_no += 1
+        if chars:
+            blocks.append(chars)
+    body = float(np.median(heights)) if heights else 10.0
+    return blocks, body
+
+
+def _split_by_language(runs: list[Run], langs: tuple[str, ...]) -> list[Run]:
+    """Without bold/italic to go on, find where a sentence switches language ("...is Bonjour ! ...")."""
+    out: list[Run] = []
+    for r in runs:
+        if r.paren or r.chars[0].speaker_label or L.letters(r.text) < 12:
+            out.append(r)
+            continue
+        text = r.text
+        whole = L.detect(text, langs[0], langs)[0]
+        parts = L.split_languages(text, langs)
+        # Short pieces ("is Sophie.", "I'm") fool the detector, names especially: they keep the
+        # line's language unless the detector is clearly sure (L.detect needs a big margin on short text).
+        parts = [(a, b, L.detect(text[a:b], whole, langs)[0] if L.letters(text[a:b]) < 15 else code)
+                 for a, b, code in parts]
+        merged: list[list] = []
+        for a, b, code in parts:
+            if merged and merged[-1][2] == code:
+                merged[-1][1] = b
+            else:
+                merged.append([a, b, code])
+        if len(merged) <= 1:
+            r.lang_hint = merged[0][2] if merged else whole
+            out.append(r)
+            continue
+        # Sections cover words only; give the gaps (spaces, punctuation) to the section before.
+        bounds = [p[0] for p in merged[1:]] + [len(r.chars)]
+        start = 0
+        for (_, _, code), end in zip(merged, bounds):
+            out.append(Run(r.chars[start:end], r.block, r.bold, r.italic, r.heading, lang_hint=code))
+            start = end
+    return out
+
+
+def _mark_speaker_labels(blocks: list[list[Char]], require_bold: bool = True) -> int:
+    """Flag "Name:" at the start of a (bold) line. Returns how many were found."""
+    found = 0
+    for chars in blocks:
+        i = 0
+        while i < len(chars):
+            # start of a line
+            if i == 0 or chars[i].line != chars[i - 1].line:
+                j = i
+                while j < len(chars) and chars[j].line == chars[i].line:
+                    j += 1
+                text = "".join(c.c for c in chars[i:j])
+                m = SPEAKER_LABEL.match(text)
+                if m and (chars[i].bold or not require_bold) and not any(ch.isdigit() for ch in m.group(1)):
+                    name = m.group(1)
+                    if name.split()[0].lower().strip(".") not in NOT_SPEAKERS and len(name) <= 30:
+                        for k in range(i, i + m.end()):
+                            chars[k].speaker_label = True
+                        found += 1
+                i = j
+            else:
+                i += 1
+    return found
+
+
+def _last_line(run: Run | None) -> int | None:
+    if run is None:
+        return None
+    return next((c.line for c in reversed(run.chars) if c.bbox is not None), None)
+
+
+def _runs(blocks: list[list[Char]], body: float, heading_ratio: float = 1.12, split_lines: bool = False) -> list[Run]:
+    """Group characters into runs of one style.
+
+    split_lines: also start a new run on every line. Used for OCR pages, where there is no
+    bold/italic to separate a French line from the pronunciation and translation under it.
+    Runs that turn out to sound the same are merged again later.
+    """
+    runs: list[Run] = []
+    for bi, chars in enumerate(blocks):
+        cur: Run | None = None
+        depth = 0
+        for ch in chars:
+            heading = ch.size >= body * heading_ratio and ch.c.strip() != ""
+            key = (ch.bold, ch.italic, heading, ch.speaker_label)
+            starts_paren = ch.c == "(" and depth == 0
+            if cur is not None and not starts_paren and depth == 0 and not ch.c.isalnum() and not ch.speaker_label and not cur.chars[-1].speaker_label:
+                cur.chars.append(ch)  # punctuation and spaces stay with the run they follow
+                continue
+            new = (
+                cur is None
+                or starts_paren
+                or (depth == 0 and cur.paren)
+                or (depth == 0 and (cur.bold, cur.italic, cur.heading, cur.chars[-1].speaker_label) != key)
+                or (split_lines and depth == 0 and ch.bbox is not None and _last_line(cur) not in (None, ch.line))
+            )
+            if new:
+                cur = Run([], bi, ch.bold, ch.italic, heading, paren=starts_paren)
+                runs.append(cur)
+            cur.chars.append(ch)
+            if ch.c == "(":
+                depth += 1
+            elif ch.c == ")" and depth:
+                depth -= 1
+    # A run that is only punctuation joins the run before it.
+    out: list[Run] = []
+    for r in runs:
+        if out and out[-1].block == r.block and L.letters(r.text) == 0 and not any(c.speaker_label for c in r.chars):
+            out[-1].chars.extend(r.chars)
+        else:
+            out.append(r)
+    return out
+
+
+def _classify(runs: list[Run], base: str, target: str, langs: tuple[str, ...]) -> None:
+    prev_lang = None
+    for r in runs:
+        t = r.text.strip()
+        if r.chars and r.chars[0].speaker_label:
+            r.kind, r.lang = "speaker", target
+            continue
+        inner = t[1:-1] if r.paren and t.endswith(")") else t
+        # Textbooks print guides in plain or light type, never bold.
+        score = 0.0 if r.bold else L.phonetic_score(inner)
+        after_target = prev_lang == target
+        # "(vooh parh-ley)" in regular type right after a French phrase is a pronunciation guide.
+        plain_paren_after_target = r.paren and after_target and not r.italic and not r.bold
+        if score >= 0.3 or (plain_paren_after_target and (score > 0 or L.respell_ratio(inner) >= 0.5)):
+            r.kind, r.lang = "phonetic", target
+            continue
+        if r.heading:
+            r.kind = "heading"
+        is_label = inner.rstrip(":").strip().lower() in NOT_SPEAKERS
+        prior = target if (r.bold and not r.heading and not is_label) else base
+        r.lang = r.lang_hint or L.detect(inner, prior, langs)[0]
+        prev_lang = r.lang
+
+
+def _dialogue(runs: list[Run], carry: Carry, base: str) -> tuple[str | None, dict[str, str]]:
+    """Attach runs to speakers. Returns the speaker at page end and each speaker's scene context."""
+    speaker = carry.speaker
+    context: dict[str, str] = {}
+    narration: list[str] = []
+    for r in runs:
+        if r.kind == "speaker":
+            speaker = r.text.strip().rstrip(":").strip()
+            context.setdefault(speaker, " ".join(narration[-4:]))
+            continue
+        if r.kind == "heading":
+            speaker = None
+            narration.append(r.text)
+            continue
+        long_narration = r.lang == base and not r.italic and r.kind == "text" and L.letters(r.text) >= 80
+        if long_narration:
+            speaker = None
+        if speaker:
+            r.speaker = speaker
+        else:
+            narration.append(r.text)
+    return speaker, context
+
+
+def _merge(runs: list[Run]) -> list[Run]:
+    out: list[Run] = []
+    for r in runs:
+        p = out[-1] if out else None
+        if p and p.block == r.block and p.kind == r.kind and p.lang == r.lang and p.speaker == r.speaker and r.kind != "speaker":
+            p.chars.extend(r.chars)
+            p.italic = p.italic and r.italic
+            p.bold = p.bold and r.bold
+        else:
+            out.append(r)
+    return out
+
+
+def _sentences(text: str) -> list[tuple[int, int]]:
+    spans, start = [], 0
+    for m in SENTENCE_END.finditer(text):
+        if ABBREV.search(text[start:m.start()].rstrip("\"”»)")):
+            continue
+        spans.append((start, m.start()))
+        start = m.end()
+    spans.append((start, len(text)))
+    return spans
+
+
+def _rects(chars: list[Char]) -> list[tuple[float, float, float, float]]:
+    by_line: dict[int, list[float]] = {}
+    for ch in chars:
+        if ch.bbox is None or not ch.c.strip():
+            continue
+        x0, y0, x1, y1 = ch.bbox
+        r = by_line.get(ch.line)
+        by_line[ch.line] = [x0, y0, x1, y1] if r is None else [min(r[0], x0), min(r[1], y0), max(r[2], x1), max(r[3], y1)]
+    return [tuple(round(v, 1) for v in r) for r in by_line.values()]
+
+
+def _add_image_text(page: pymupdf.Page, blocks: list[list[Char]]) -> list[list[Char]]:
+    """Read text inside large pictures on an otherwise normal page, and slot it in by position."""
+    from . import ocr as O
+
+    regions = O.text_images(page)
+    if not regions:
+        return blocks
+    for r in regions:
+        found = O.read_page(page, clip=r)
+        if sum(len(ln) for b in found for ln in b) < 3:  # a few stray marks are not text
+            continue
+        extra, _ = blocks_from_ocr(found)
+        for eb in extra:
+            y = min(c.bbox[1] for c in eb if c.bbox)
+            at = next((i for i, b in enumerate(blocks) if min((c.bbox[1] for c in b if c.bbox), default=0) > y), len(blocks))
+            blocks.insert(at, eb)
+    return blocks
+
+
+def _speakable(text: str, kind: str) -> str:
+    # Brackets are silent when read aloud; dropping them also tidies merged runs like "you.) (formal".
+    t = " ".join(text.replace("(", " ").replace(")", " ").split())
+    t = re.sub(r"\s+([.,;:!?])", lambda m: m.group(1) if m.group(1) in ".,;" else " " + m.group(1), t)
+    t = re.sub(r"([!?…])\s*\.", r"\1", t)
+    return t.rstrip(":").strip() if kind == "speaker" else t
+
+
+def parse_page(
+    doc: pymupdf.Document,
+    index: int,
+    carry: Carry | None = None,
+    base: str = "en",
+    target: str = "fr",
+    body_size: float | None = None,
+    ocr: bool = True,
+) -> tuple[PageScript, Carry]:
+    page = doc[index]
+    carry = carry or Carry()
+    langs = tuple(sorted({base, target}))
+    blocks, page_body = extract_blocks(page)
+    body = body_size or page_body
+    all_text = "".join(c.c for b in blocks for c in b)
+    needs_ocr = L.letters(all_text) < 25 or _is_garbage(all_text)
+    source = "text"
+    if needs_ocr:
+        from . import ocr as O
+        found = O.read_page(page) if ocr else []
+        blocks, body = blocks_from_ocr(found)
+        if L.letters("".join(c.c for b in blocks for c in b)) < 3:
+            return PageScript(page=index, width=page.rect.width, height=page.rect.height,
+                              source="none", needs_ocr=True, segments=[]), Carry()
+        source = "ocr"
+    elif ocr:
+        blocks = _add_image_text(page, blocks)
+    script = PageScript(page=index, width=page.rect.width, height=page.rect.height,
+                        source=source, needs_ocr=False, segments=[])
+
+    labels = _mark_speaker_labels(blocks, require_bold=source == "text")
+    if labels == 1 and carry.speaker is None:
+        # One lone "Name:" on a page with no dialogue running is more likely a label like "Answer:".
+        for chars in blocks:
+            for ch in chars:
+                ch.speaker_label = False
+    ocr_page = source == "ocr"
+    # OCR font sizes are estimated from line heights (accents make lines taller), so headings need a clearer margin.
+    runs = _runs(blocks, body, heading_ratio=1.35 if ocr_page else 1.12, split_lines=ocr_page)
+    if ocr_page:
+        runs = _split_by_language(runs, langs)
+    _classify(runs, base, target, langs)
+    end_speaker, context = _dialogue(runs, carry, base)
+    runs = _merge(runs)
+
+    # Genders: what the scene says about each speaker, then what they say themselves.
+    said: dict[str, list[str]] = {}
+    for r in runs:
+        if r.speaker and r.lang == target and r.kind == "text":
+            said.setdefault(r.speaker, []).append(r.text)
+    genders = dict(carry.genders)
+    speakers: list[Speaker] = []
+    for name in dict.fromkeys(r.speaker for r in runs if r.speaker):
+        if name in genders and genders[name]:
+            g, why = genders[name], "earlier page"
+        else:
+            g, why = guess_gender(name, context.get(name, ""), said.get(name))
+        genders[name] = g
+        speakers.append(Speaker(name=name, gender=g, reason=why))
+
+    n = 0
+    for r in runs:
+        text = r.text
+        pieces = _sentences(text) if r.kind == "text" else [(0, len(text))]
+        for a, b in pieces:
+            # trim whitespace but keep char alignment
+            while a < b and text[a].isspace():
+                a += 1
+            while b > a and text[b - 1].isspace():
+                b -= 1
+            if a >= b or L.letters(text[a:b]) == 0:
+                continue
+            chars = r.chars[a:b]
+            style = ("bold" if r.bold else "") + ("italic" if r.italic else "") or "regular"
+            script.segments.append(Segment(
+                id=f"p{index}-{n}", text=_speakable(text[a:b], r.kind), lang=r.lang, kind=r.kind,  # type: ignore[arg-type]
+                style=style,  # type: ignore[arg-type]
+                speaker=r.speaker if r.kind != "speaker" else _speakable(text[a:b], "speaker"),
+                gender=genders.get(r.speaker or _speakable(text[a:b], "speaker")),  # type: ignore[arg-type]
+                rects=_rects(chars), block=r.block,
+            ))
+            n += 1
+    script.speakers = speakers
+    script.end_speaker = end_speaker
+    return script, Carry(end_speaker, genders)

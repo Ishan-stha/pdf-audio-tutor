@@ -1,0 +1,24 @@
+# Never commit books, their text, or generated audio (copyright)
+*.pdf
+!samples/sample-french-lesson.pdf
+backend/data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Personal planning notes stay local
+Brainstorm-Notes.md
+planning/

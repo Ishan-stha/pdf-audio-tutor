@@ -1,0 +1,159 @@
+import { useCallback, useEffect, useState } from 'react';
+import { deleteBook, errorMessage, listBooks, loadSampleBook } from '../api';
+import { forgetPosition } from '../player/storage';
+import type { Book } from '../types';
+import { BookCard } from './BookCard';
+import { ConfirmDialog } from './ConfirmDialog';
+import { AlertIcon, SpeakerIcon, Spinner } from './Icons';
+import { UploadDropzone } from './UploadDropzone';
+
+type Props = { onOpen: (bookId: string) => void };
+
+export function Library({ onOpen }: Props) {
+  const [books, setBooks] = useState<Book[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<Book | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setListError(null);
+    try {
+      setBooks(await listBooks());
+    } catch (err) {
+      setListError(errorMessage(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function trySample() {
+    setSampleBusy(true);
+    setSampleError(null);
+    try {
+      const book = await loadSampleBook();
+      onOpen(book.id);
+    } catch (err) {
+      setSampleError(errorMessage(err));
+      setSampleBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!toDelete) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteBook(toDelete.id);
+      forgetPosition(toDelete.id);
+      setBooks((list) => list?.filter((b) => b.id !== toDelete.id) ?? null);
+      setToDelete(null);
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-3xl px-4 pt-6 pb-16 sm:pt-10">
+      <section aria-labelledby="intro-title" className="mb-8">
+        <h1 id="intro-title" className="text-3xl font-bold text-metro sm:text-4xl dark:text-metro-light">
+          Hear your textbook, line by line
+        </h1>
+        <p className="mt-2 max-w-2xl text-stone-600 dark:text-stone-300">
+          Upload a PDF language textbook. Every line is read aloud with the right voice: French in French, English in
+          English, and each dialogue character with their own voice, while the page highlights where you are.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button type="button" className="btn btn-primary" onClick={() => void trySample()} disabled={sampleBusy}>
+            {sampleBusy ? <Spinner size={18} /> : <SpeakerIcon size={18} />}
+            {sampleBusy ? 'Preparing the sample…' : 'Try the sample lesson'}
+          </button>
+          <span className="text-sm text-stone-500 dark:text-stone-400">A short, copyright-free French lesson.</span>
+        </div>
+        {sampleError && (
+          <p role="alert" className="mt-3 flex items-start gap-2 text-sm text-red-800 dark:text-red-300">
+            <AlertIcon size={18} className="mt-0.5 shrink-0" />
+            {sampleError}
+          </p>
+        )}
+      </section>
+
+      <section aria-label="Upload a PDF" className="mb-10">
+        <UploadDropzone onUploaded={(book) => onOpen(book.id)} />
+      </section>
+
+      <section aria-labelledby="library-title">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 id="library-title" className="text-2xl font-bold">
+            Your library
+          </h2>
+          {books && books.length > 0 && (
+            <span className="text-sm text-stone-500 dark:text-stone-400">
+              {books.length} {books.length === 1 ? 'book' : 'books'}
+            </span>
+          )}
+        </div>
+
+        {listError ? (
+          <div role="alert" className="rounded-2xl border border-signal/30 bg-red-50 p-4 text-sm text-red-900 dark:bg-red-950 dark:text-red-100">
+            <p className="flex items-start gap-2">
+              <AlertIcon size={18} className="mt-0.5 shrink-0" />
+              {listError}
+            </p>
+            <button type="button" className="btn btn-secondary mt-3" onClick={() => void refresh()}>
+              Try again
+            </button>
+          </div>
+        ) : books === null ? (
+          <p className="flex items-center gap-2 text-stone-500 dark:text-stone-400">
+            <Spinner size={18} /> Loading your books…
+          </p>
+        ) : books.length === 0 ? (
+          <p className="rounded-2xl border border-line bg-white p-6 text-center text-stone-600 dark:border-night-3 dark:bg-night-2 dark:text-stone-300">
+            No books yet. Upload a PDF above, or try the sample lesson.
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-3">
+            {books.map((book) => (
+              <BookCard
+                key={book.id}
+                book={book}
+                onOpen={() => onOpen(book.id)}
+                onDelete={() => {
+                  setDeleteError(null);
+                  setToDelete(book);
+                }}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <ConfirmDialog
+        open={toDelete !== null}
+        title="Delete this book?"
+        confirmLabel="Delete"
+        danger
+        busy={deleting}
+        onCancel={() => setToDelete(null)}
+        onConfirm={() => void confirmDelete()}
+      >
+        <p>
+          <strong>{toDelete?.title}</strong> and its saved reading position will be removed from your library. This
+          cannot be undone.
+        </p>
+        {deleteError && (
+          <p role="alert" className="mt-3 text-red-800 dark:text-red-300">
+            {deleteError}
+          </p>
+        )}
+      </ConfirmDialog>
+    </main>
+  );
+}

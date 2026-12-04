@@ -1,0 +1,8 @@
+fastapi==0.165.1
+# fastapi 0.165 calls an OpenTelemetry API that changed in 1.46; keep below until fastapi catches up.
+opentelemetry-api==1.45.3
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+pydantic==2.14.4
+pymupdf==2.2
+lingua-language-detector==2.2.0

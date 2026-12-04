@@ -1,0 +1,6 @@
+# Optional: computer-vision OCR for scanned PDFs (free, runs locally, CPU is fine).
+# Pulls in PyTorch, a few hundred MB. docTR downloads its model weights on first use.
+-r requirements.txt
+python-doctr
+# Optional lighter fallback; also needs the Tesseract binary with the "fra" and "eng" languages.
+# pytesseract

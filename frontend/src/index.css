@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Barlow Semi Condensed", "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  --color-metro: #1d3a8a;
+  --color-metro-dark: #142b6b;
+  --color-metro-soft: #e4e9f6;
+  --color-metro-light: #a9bcff;
+  --color-paper: #f5f4ef;
+  --color-line: #e2e0d6;
+  --color-ink: #1b1f2a;
+  --color-signal: #e2362c;
+  --color-signal-dark: #c02a21;
+  --color-highlight: #ffe066;
+  --color-night: #0f1218;
+  --color-night-2: #171b24;
+  --color-night-3: #222837;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-paper font-sans text-ink antialiased dark:bg-night dark:text-stone-100;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-metro);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :focus-visible {
+      outline-color: var(--color-metro-light);
+    }
+  }
+  dialog::backdrop {
+    background: rgb(15 18 24 / 0.55);
+    backdrop-filter: blur(2px);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Compact select used in the player bar and dialogs. */
+@utility field {
+  @apply min-h-11 rounded-lg border border-line bg-white px-3 text-sm text-ink dark:border-night-3 dark:bg-night-2 dark:text-stone-100;
+}
+
+/* Square icon button with a 44px touch target. */
+@utility icon-btn {
+  @apply inline-flex size-11 shrink-0 items-center justify-center rounded-full text-metro transition-colors hover:bg-metro-soft disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:text-metro-light dark:hover:bg-night-3;
+}
+
+@utility btn {
+  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+@utility btn-primary {
+  @apply bg-metro text-white hover:bg-metro-dark dark:bg-metro-light dark:text-night dark:hover:bg-white;
+}
+
+@utility btn-secondary {
+  @apply border border-line bg-white text-metro hover:bg-metro-soft dark:border-night-3 dark:bg-night-2 dark:text-metro-light dark:hover:bg-night-3;
+}
+
+@utility btn-danger {
+  @apply bg-signal text-white hover:bg-signal-dark;
+}
+
+:root {
+  /* Height of the sticky app header; PdfPage auto-scroll reads it (keep in px). */
+  --header-h: 56px;
+}
