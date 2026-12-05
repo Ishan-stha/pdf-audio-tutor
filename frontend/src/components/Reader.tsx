@@ -3,6 +3,7 @@ import { bookFileUrl, errorMessage, getBook } from '../api';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { usePdfDocument } from '../hooks/usePdfDocument';
 import { closeBook, openBook, playFrom, reloadPage } from '../player/engine';
+import { loadSpeakerOverrides } from '../player/speakers';
 import { readJson, writeJson } from '../player/storage';
 import { usePlayer } from '../player/store';
 import type { Book } from '../types';
@@ -40,6 +41,7 @@ export function Reader({ bookId, onBack }: Props) {
     let cancelled = false;
     setBook(null);
     setBookError(null);
+    loadSpeakerOverrides(bookId);
     getBook(bookId).then(
       (b) => {
         if (cancelled) return;

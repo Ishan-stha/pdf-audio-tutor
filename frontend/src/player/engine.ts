@@ -14,6 +14,7 @@
 import { errorMessage, getPageScript } from '../api';
 import type { Book, Gender, PageScript, Segment } from '../types';
 import { buildQueue, chunkText, primaryLang, startIndexFor, type QueueOptions } from './queue';
+import { effectiveGender, useSpeakers } from './speakers';
 import { loadPosition, savePosition } from './storage';
 import { pushNotice, SPEEDS, usePlayer, type VoiceSettings } from './store';
 import { bestVoice, findVoice, langTag, languageName, SpeakerVoiceMap, voicesFor, type VoicePick } from './voices';
@@ -113,11 +114,17 @@ function warnIfMissing(lang: string): void {
 }
 
 function genderFor(seg: Segment): Gender | null {
-  if (seg.gender) return seg.gender;
   const name = seg.speaker?.trim().toLowerCase();
-  if (!name) return null;
-  return get().script?.speakers.find((s) => s.name.trim().toLowerCase() === name)?.gender ?? null;
+  const detected =
+    seg.gender ?? (name ? (get().script?.speakers.find((s) => s.name.trim().toLowerCase() === name)?.gender ?? null) : null);
+  // The user's correction in the Speakers panel wins over the parser's guess.
+  return effectiveGender(seg.speaker, detected);
 }
+
+// A corrected gender needs a new voice for that character: forget the old picks.
+useSpeakers.subscribe((s, prev) => {
+  if (s.overrides !== prev.overrides) speakerVoices.clear();
+});
 
 function voiceFor(seg: Segment): VoicePick<SpeechSynthesisVoice> {
   const { voices, voiceSettings, book } = get();

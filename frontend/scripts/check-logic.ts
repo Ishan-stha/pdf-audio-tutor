@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { buildQueue, chunkText, startIndexFor, type QueueOptions } from '../src/player/queue.ts';
 import { SpeakerVoiceMap, bestVoice, langTag, voiceGender, type VoiceLike } from '../src/player/voices.ts';
+import { cleanOverrides, genderWithOverrides as effectiveGender, speakerKey } from '../src/player/speakerRules.ts';
 import type { Segment } from '../src/types.ts';
 
 let passed = 0;
@@ -125,6 +126,17 @@ test('no gendered voice: default voice with gender pitch', () => {
   assert.deepEqual(map.pick('Marco', 'm', 'it', { voices: [def], defaultVoice: def }), { voice: def, pitch: 0.8 });
   assert.deepEqual(map.pick('Giulia', 'f', 'it', { voices: [def], defaultVoice: def }), { voice: def, pitch: 1.2 });
   assert.notEqual(map.pick('Paolo', 'm', 'it', { voices: [def], defaultVoice: def }).pitch, 0.8);
+});
+
+test('speaker overrides: user choice wins, names match loosely, bad data ignored', () => {
+  assert.equal(speakerKey(' Madame Durand: '), 'madame durand');
+  const o = cleanOverrides({ Alex: 'f', Bad: 'x', '': 'm', 'Marc:': 'm', n: 3 });
+  assert.deepEqual(o, { alex: 'f', marc: 'm' });
+  assert.equal(effectiveGender('ALEX', null, o), 'f'); // no clue from the parser, user said female
+  assert.equal(effectiveGender('Marc', 'f', o), 'm'); // user corrects a wrong guess
+  assert.equal(effectiveGender('Sophie', 'f', o), 'f'); // no override: the parser's guess
+  assert.equal(effectiveGender(null, 'm', o), 'm');
+  assert.deepEqual(cleanOverrides('not an object'), {});
 });
 
 console.log(`\n${passed} checks passed`);

@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef } from 'react';
-import type { PageScript, Segment } from '../types';
+import type { Gender, PageScript, Segment } from '../types';
 import { languageName } from '../player/voices';
 import { primaryLang } from '../player/queue';
+import { effectiveGender, useSpeakers } from '../player/speakers';
+import { SpeakerList } from './SpeakerList';
 import { Spinner } from './Icons';
 
 type Props = {
@@ -28,12 +30,15 @@ function LangBadge({ lang }: { lang: string }) {
 
 const Row = memo(function Row({
   seg,
+  gender,
   current,
   playable,
   readPhonetics,
   onSelect,
 }: {
   seg: Segment;
+  /** voice gender for speaker labels, after the user's corrections */
+  gender: Gender | null;
   current: boolean;
   playable: boolean;
   readPhonetics: boolean;
@@ -45,8 +50,8 @@ const Row = memo(function Row({
         <span className="font-display text-sm font-bold tracking-wider text-metro uppercase dark:text-metro-light">
           {seg.text.replace(/:\s*$/, '')}
         </span>
-        {seg.gender && (
-          <span className="ml-2 text-xs text-stone-500 dark:text-stone-400">{seg.gender === 'f' ? 'female voice' : 'male voice'}</span>
+        {gender && (
+          <span className="ml-2 text-xs text-stone-500 dark:text-stone-400">{gender === 'f' ? 'female voice' : 'male voice'}</span>
         )}
       </li>
     );
@@ -90,6 +95,7 @@ const Row = memo(function Row({
 /** The page's script: every segment in reading order, click to play from one. */
 export function ScriptPanel({ script, loading, currentId, playableIds, readPhonetics, onSelect }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
+  const overrides = useSpeakers((s) => s.overrides);
 
   // Scroll only this panel (never the window) to keep the current line visible.
   useEffect(() => {
@@ -123,11 +129,14 @@ export function ScriptPanel({ script, loading, currentId, playableIds, readPhone
     body = <p className="p-4 text-sm text-stone-600 dark:text-stone-300">This page has no text.</p>;
   } else {
     body = (
+      <>
+      <SpeakerList speakers={script.speakers} />
       <ol className="flex flex-col gap-0.5 p-2">
         {script.segments.map((seg) => (
           <Row
             key={seg.id}
             seg={seg}
+            gender={seg.kind === 'speaker' ? effectiveGender(seg.speaker ?? seg.text, seg.gender, overrides) : null}
             current={seg.id === currentId}
             playable={playableIds.has(seg.id)}
             readPhonetics={readPhonetics}
@@ -135,6 +144,7 @@ export function ScriptPanel({ script, loading, currentId, playableIds, readPhone
           />
         ))}
       </ol>
+      </>
     );
   }
 
