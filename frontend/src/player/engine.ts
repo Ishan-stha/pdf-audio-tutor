@@ -22,6 +22,7 @@ import { pickNeuralVoice, upcoming, type TtsVoice } from './neural';
 import { refreshCatalog, useNeural } from './neuralStore';
 import { buildQueue, primaryLang, startIndexFor, type QueueOptions } from './queue';
 import { NeuralSpeech, WebSpeechBackend, type SpeakError } from './speech';
+import { isShadowLine, shadowStep, type ShadowTimes } from './shadow';
 import { effectiveGender, useSpeakers } from './speakers';
 import { loadPosition, savePosition } from './storage';
 import { pushNotice, SPEEDS, usePlayer, type VoiceSettings } from './store';
@@ -50,6 +51,11 @@ let neuralFallback = false;
 const scriptCache = new Map<number, Promise<PageScript>>();
 const speakerVoices = new SpeakerVoiceMap<SpeechSynthesisVoice>();
 const warnedLangs = new Set<string>();
+
+/** Shadowing: which segment is being repeated, how often it has played, when its current play started. */
+let shadowSegId: string | null = null;
+let shadowPlays = 0;
+let spokenSince = 0;
 
 /** Pause between segments, so lines do not run into each other. */
 const SEGMENT_GAP_MS = 120;
@@ -226,6 +232,7 @@ function persistPosition(): void {
 /** Stop any speech and invalidate pending callbacks. Does not change `playing`. */
 function silence(): void {
   generation++;
+  if (get().shadowTurn) set({ shadowTurn: false });
   if (pendingTimer !== undefined) {
     window.clearTimeout(pendingTimer);
     pendingTimer = undefined;
@@ -332,6 +339,10 @@ function speakCurrent(delay = SEGMENT_GAP_MS): void {
     set({ playing: false });
     return;
   }
+  if (seg.id !== shadowSegId) {
+    shadowSegId = seg.id;
+    shadowPlays = 0;
+  }
   persistPosition();
   const voice = neuralVoiceFor(seg);
   if (!voice && !webSpeech.available) {
@@ -349,6 +360,8 @@ function speakCurrent(delay = SEGMENT_GAP_MS): void {
   pendingTimer = window.setTimeout(() => {
     pendingTimer = undefined;
     if (myGen !== generation) return;
+    if (get().shadowTurn) set({ shadowTurn: false });
+    spokenSince = performance.now();
     if (voice) speakWithNeural(seg, voice, myGen);
     else speakWithBrowser(seg, myGen);
   }, delay);
@@ -359,15 +372,32 @@ function onSegmentDone(myGen: number): void {
   activeBackend = null;
   const state = get();
   if (!state.playing) return;
-  if (state.repeat) {
-    speakCurrent(400);
+  const seg = state.queue.find((s) => s.id === state.currentId);
+  const step = seg
+    ? shadowStep(state.shadow, isShadowLine(seg, state.book?.target_lang ?? 'fr'), ++shadowPlays, performance.now() - spokenSince)
+    : null;
+  if (state.repeat || step?.again) {
+    speakCurrent(step ? step.pauseMs : 400);
+    if (step) set({ shadowTurn: true });
     return;
   }
   const idx = state.queue.findIndex((s) => s.id === state.currentId);
   const next = state.queue[idx + 1];
   if (next) {
     set({ currentId: next.id });
-    speakCurrent();
+    speakCurrent(step ? step.pauseMs : SEGMENT_GAP_MS);
+    if (step) set({ shadowTurn: true });
+    return;
+  }
+  if (step) {
+    // Last line of the page: leave the learner their turn before turning the page.
+    set({ shadowTurn: true });
+    pendingTimer = window.setTimeout(() => {
+      pendingTimer = undefined;
+      if (myGen !== generation) return;
+      set({ shadowTurn: false });
+      advancePage(1);
+    }, step.pauseMs);
     return;
   }
   advancePage(1);
@@ -621,6 +651,11 @@ export function stepSpeed(dir: 1 | -1): void {
 
 export function setRepeat(repeat: boolean): void {
   set({ repeat });
+}
+
+export function setShadow(shadow: ShadowTimes): void {
+  set({ shadow });
+  shadowPlays = 0;
 }
 
 /** Rebuild the queue after the reading mode or phonetics setting changed. */

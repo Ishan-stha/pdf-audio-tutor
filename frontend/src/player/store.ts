@@ -4,6 +4,7 @@
  */
 import { create } from 'zustand';
 import type { Book, PageScript, ReadingMode, Segment } from '../types';
+import { isShadowTimes, type ShadowTimes } from './shadow';
 import { readJson, writeJson } from './storage';
 
 export const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
@@ -24,6 +25,8 @@ export type Prefs = {
   repeat: boolean;
   mode: ReadingMode;
   readPhonetics: boolean;
+  /** shadowing: times each target-language line plays, each followed by a pause (0 = off) */
+  shadow: ShadowTimes;
 };
 
 export type ScriptStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -43,9 +46,11 @@ export type PlayerState = Prefs & {
   voices: SpeechSynthesisVoice[];
   voiceSettings: VoiceSettings;
   notices: Notice[];
+  /** true during a shadowing pause: the learner's turn to repeat the line */
+  shadowTurn: boolean;
 };
 
-const DEFAULT_PREFS: Prefs = { speed: 1, repeat: false, mode: 'all', readPhonetics: false };
+const DEFAULT_PREFS: Prefs = { speed: 1, repeat: false, mode: 'all', readPhonetics: false, shadow: 0 };
 
 function loadPrefs(): Prefs {
   const saved = readJson<Partial<Prefs>>('prefs', {});
@@ -54,6 +59,7 @@ function loadPrefs(): Prefs {
     repeat: typeof saved.repeat === 'boolean' ? saved.repeat : DEFAULT_PREFS.repeat,
     mode: saved.mode === 'target' || saved.mode === 'base' || saved.mode === 'all' ? saved.mode : DEFAULT_PREFS.mode,
     readPhonetics: typeof saved.readPhonetics === 'boolean' ? saved.readPhonetics : DEFAULT_PREFS.readPhonetics,
+    shadow: isShadowTimes(saved.shadow) ? saved.shadow : DEFAULT_PREFS.shadow,
   };
 }
 
@@ -80,6 +86,7 @@ export const usePlayer = create<PlayerState>()(() => ({
   voices: [],
   voiceSettings: loadVoiceSettings(),
   notices: [],
+  shadowTurn: false,
 }));
 
 // Persist preferences and voice settings whenever they change.
@@ -87,10 +94,17 @@ usePlayer.subscribe((state, prev) => {
   if (
     state.speed !== prev.speed ||
     state.repeat !== prev.repeat ||
+    state.shadow !== prev.shadow ||
     state.mode !== prev.mode ||
     state.readPhonetics !== prev.readPhonetics
   ) {
-    const prefs: Prefs = { speed: state.speed, repeat: state.repeat, mode: state.mode, readPhonetics: state.readPhonetics };
+    const prefs: Prefs = {
+      speed: state.speed,
+      repeat: state.repeat,
+      mode: state.mode,
+      readPhonetics: state.readPhonetics,
+      shadow: state.shadow,
+    };
     writeJson('prefs', prefs);
   }
   if (state.voiceSettings !== prev.voiceSettings) writeJson('voices', state.voiceSettings);

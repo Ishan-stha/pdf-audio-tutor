@@ -17,6 +17,7 @@ import {
   upcoming,
   type TtsVoice,
 } from '../src/player/neural.ts';
+import { isShadowLine, isShadowTimes, shadowPauseMs, shadowStep } from '../src/player/shadow.ts';
 import type { Segment } from '../src/types.ts';
 
 let passed = 0;
@@ -221,6 +222,24 @@ test('export: page range checks match the server', () => {
   assert.equal(filenameFromDisposition(`attachment; filename="Lecon p1-2.mp3"; filename*=UTF-8''Le%C3%A7on%20p1-2.mp3`, 'x'), 'Leçon p1-2.mp3');
   assert.equal(filenameFromDisposition('attachment; filename="a.mp3"', 'x'), 'a.mp3');
   assert.equal(filenameFromDisposition(null, 'x.mp3'), 'x.mp3');
+});
+
+test('shadowing: target-language lines only, N plays, pause sized to the line', () => {
+  assert.equal(isShadowLine({ kind: 'text', lang: 'fr' }, 'fr'), true);
+  assert.equal(isShadowLine({ kind: 'text', lang: 'fr-FR' }, 'fr'), true);
+  assert.equal(isShadowLine({ kind: 'text', lang: 'en' }, 'fr'), false); // translations play normally
+  assert.equal(isShadowLine({ kind: 'heading', lang: 'fr' }, 'fr'), false);
+  assert.equal(isShadowLine({ kind: 'phonetic', lang: 'fr' }, 'fr'), false);
+  assert.equal(shadowStep(0, true, 1, 2000), null); // off
+  assert.equal(shadowStep(2, false, 1, 2000), null); // not a French line
+  assert.deepEqual(shadowStep(2, true, 1, 2000), { again: true, pauseMs: 2900 }); // first of two plays
+  assert.deepEqual(shadowStep(2, true, 2, 2000), { again: false, pauseMs: 2900 }); // done: pause, then next line
+  assert.equal(shadowStep(1, true, 1, 2000)?.again, false);
+  assert.equal(shadowPauseMs(100), 1500); // short "Oui." still gets time to answer
+  assert.equal(shadowPauseMs(60000), 15000); // capped
+  assert.equal(shadowPauseMs(NaN), 1500);
+  assert.equal(isShadowTimes(2), true);
+  assert.equal(isShadowTimes(5), false);
 });
 
 console.log(`\n${passed} checks passed`);

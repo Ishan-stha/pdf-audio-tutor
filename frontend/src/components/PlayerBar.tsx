@@ -8,10 +8,12 @@ import {
   setMode,
   setReadPhonetics,
   setRepeat,
+  setShadow,
   setSpeed,
   togglePlay,
 } from '../player/engine';
 import { useNeural } from '../player/neuralStore';
+import { SHADOW_TIMES, type ShadowTimes } from '../player/shadow';
 import { SPEEDS, useCurrentSegment, usePlayer } from '../player/store';
 import { languageName } from '../player/voices';
 import type { ReadingMode } from '../types';
@@ -77,12 +79,15 @@ export function PlayerBar({ onOpenSettings }: Props) {
   const optionsId = useId();
   const speedId = useId();
   const modeId = useId();
+  const shadowId = useId();
 
   const book = usePlayer((s) => s.book);
   const page = usePlayer((s) => s.page);
   const playing = usePlayer((s) => s.playing);
   const speed = usePlayer((s) => s.speed);
   const repeat = usePlayer((s) => s.repeat);
+  const shadow = usePlayer((s) => s.shadow);
+  const shadowTurn = usePlayer((s) => s.shadowTurn);
   const mode = usePlayer((s) => s.mode);
   const readPhonetics = usePlayer((s) => s.readPhonetics);
   const status = usePlayer((s) => s.scriptStatus);
@@ -102,7 +107,12 @@ export function PlayerBar({ onOpenSettings }: Props) {
     >
       <div className="mx-auto flex max-w-7xl flex-col gap-1 px-2 py-1.5 sm:px-4 sm:py-2">
         <p className="hidden h-5 truncate text-xs text-stone-600 sm:block dark:text-stone-300" aria-live="off">
-          {current ? (
+          {shadowTurn && current ? (
+            <>
+              <span className="rounded bg-signal px-1.5 py-0.5 font-semibold text-white">Your turn</span>{' '}
+              Repeat aloud: {current.text}
+            </>
+          ) : current ? (
             <>
               <span className="font-semibold text-metro dark:text-metro-light">
                 {current.lang.toUpperCase()}
@@ -199,6 +209,23 @@ export function PlayerBar({ onOpenSettings }: Props) {
               <RepeatIcon size={18} />
               <span className="lg:inline">Repeat</span>
             </Toggle>
+
+            <label htmlFor={shadowId} className="sr-only">
+              Shadowing: repeat each {target} line aloud
+            </label>
+            <select
+              id={shadowId}
+              className="field"
+              value={shadow}
+              onChange={(e) => setShadow(Number(e.target.value) as ShadowTimes)}
+              title={`Shadowing: hear each ${target} line, then repeat it aloud in the pause`}
+            >
+              {SHADOW_TIMES.map((n) => (
+                <option key={n} value={n}>
+                  {n === 0 ? 'Shadowing off' : `Shadow ${n}x`}
+                </option>
+              ))}
+            </select>
 
             <Toggle pressed={readPhonetics} onChange={setReadPhonetics} label="Read pronunciation guides">
               <span>Pronunciation</span>
