@@ -1,19 +1,27 @@
 /**
- * Playback engine: reads the current page's segments aloud with the Web Speech
- * API, one utterance chunk at a time, and moves through pages on its own.
+ * Playback engine: reads the current page's segments aloud, one segment at a
+ * time, and moves through pages on its own. Each segment is spoken by one of two
+ * speech backends (speech.ts): the browser's Web Speech API, or neural Piper
+ * audio from our server when the user chose neural voices.
  *
  * Rules that keep it robust:
  * - Every start/stop bumps `generation`. Callbacks from utterances started
  *   under an older generation are ignored, so the `onend` fired by
  *   speechSynthesis.cancel() can never advance the queue.
- * - Pause is cancel() + remember the segment; resume restarts that segment
+ * - Pause is stop() + remember the segment; resume restarts that segment
  *   (speechSynthesis.pause() is unreliable across browsers).
- * - Long segments are split into <= 180 character chunks (Chrome cuts off
- *   utterances after ~15 seconds).
+ * - Long segments are split into <= 180 character chunks for Web Speech
+ *   (Chrome cuts off utterances after ~15 seconds).
+ * - Neural voices: the next lines' audio is preloaded while one plays, so there
+ *   is no gap; if the server fails, the line is read with a browser voice and
+ *   playback stays on browser voices until the user presses play again.
  */
 import { errorMessage, getPageScript } from '../api';
 import type { Book, Gender, PageScript, Segment } from '../types';
-import { buildQueue, chunkText, primaryLang, startIndexFor, type QueueOptions } from './queue';
+import { pickNeuralVoice, upcoming, type TtsVoice } from './neural';
+import { refreshCatalog, useNeural } from './neuralStore';
+import { buildQueue, primaryLang, startIndexFor, type QueueOptions } from './queue';
+import { NeuralSpeech, WebSpeechBackend, type SpeakError } from './speech';
 import { effectiveGender, useSpeakers } from './speakers';
 import { loadPosition, savePosition } from './storage';
 import { pushNotice, SPEEDS, usePlayer, type VoiceSettings } from './store';
@@ -25,13 +33,18 @@ const set = usePlayer.setState;
 const synth: SpeechSynthesis | null =
   typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
 
+const webSpeech = new WebSpeechBackend(synth);
+const neural = new NeuralSpeech();
+
 /** Bumped whenever speech starts or stops; stale callbacks compare against it. */
 let generation = 0;
 /** Bumped for every page load; stale page loads are dropped. */
 let pageLoadId = 0;
-/** Keeps the live utterance referenced: Chrome may skip `onend` for garbage-collected ones. */
-let liveUtterance: SpeechSynthesisUtterance | null = null;
 let pendingTimer: number | undefined;
+/** Which backend reads the current segment (for live speed changes). */
+let activeBackend: 'browser' | 'neural' | null = null;
+/** Set when the Piper server failed: use browser voices until the user presses play again. */
+let neuralFallback = false;
 
 /** Page scripts of the open book, by 0-based page index. */
 const scriptCache = new Map<number, Promise<PageScript>>();
@@ -50,6 +63,7 @@ let voicesReady: Promise<void> | null = null;
 /** Load the voice list (it arrives asynchronously in most browsers). Call once at startup. */
 export function initVoices(): Promise<void> {
   if (voicesReady) return voicesReady;
+  void refreshCatalog(); // neural voices: is Piper available, which voices are installed
   if (!synth) {
     voicesReady = Promise.resolve();
     return voicesReady;
@@ -140,6 +154,42 @@ function voiceFor(seg: Segment): VoicePick<SpeechSynthesisVoice> {
   return speakerVoices.pick(seg.speaker, gender, lang, { voices, defaultVoice: def, override });
 }
 
+const warnedNeural = new Set<string>();
+
+/**
+ * The installed Piper voice for this segment, or null to use a browser voice:
+ * neural voices are off, the server failed, no Piper voice speaks the language,
+ * or the chosen voice is not installed. Same choice as the MP3 export (export.py).
+ */
+function neuralVoiceFor(seg: Segment, quiet = false): TtsVoice | null {
+  if (neuralFallback) return null;
+  const { settings, catalog } = useNeural.getState();
+  if (settings.engine !== 'neural' || !catalog?.engine.available) return null;
+  neural.maxText = catalog.max_text;
+  // genderFor() includes the user's corrections from the Speakers panel.
+  const gender = seg.speaker ? genderFor(seg) : null;
+  const voice = pickNeuralVoice(seg.lang, gender, settings.voices, catalog.voices);
+  if (!voice) return null;
+  if (!voice.installed) {
+    if (!quiet && !warnedNeural.has(voice.id)) {
+      warnedNeural.add(voice.id);
+      pushNotice(
+        `The neural voice ${voice.name} is not installed yet, so a browser voice reads those lines. Install it in Voice settings.`,
+        'warn',
+        `neural-missing-${voice.id}`,
+      );
+    }
+    return null;
+  }
+  return voice;
+}
+
+/** True when the current settings can make sound at all (browser voices or Piper). */
+function canSpeak(): boolean {
+  const { settings, catalog } = useNeural.getState();
+  return synth !== null || (settings.engine === 'neural' && !!catalog?.engine.available);
+}
+
 // ---------------------------------------------------------------- page scripts
 
 function queueOptions(): QueueOptions {
@@ -180,8 +230,96 @@ function silence(): void {
     window.clearTimeout(pendingTimer);
     pendingTimer = undefined;
   }
-  liveUtterance = null;
-  synth?.cancel();
+  activeBackend = null;
+  webSpeech.stop();
+  neural.stop();
+}
+
+function noSpeechNotice(): void {
+  pushNotice('Speech is not available in this browser. Try Microsoft Edge or Google Chrome.', 'error', 'no-tts');
+}
+
+/** A backend failed for good on this line: stop playing and say why. */
+function speakFailed(myGen: number, e: SpeakError): void {
+  if (myGen !== generation) return;
+  generation++;
+  activeBackend = null;
+  set({ playing: false });
+  if (e.kind === 'blocked') {
+    pushNotice('The browser blocked audio until you interact with the page. Press play to start.', 'warn', 'speak-error');
+  } else {
+    pushNotice(`Could not speak this line (${e.message}). Press play to try again, or skip to the next line.`, 'error', 'speak-error');
+  }
+}
+
+function speakWithBrowser(seg: Segment, myGen: number): void {
+  if (!webSpeech.available) {
+    generation++;
+    set({ playing: false });
+    noSpeechNotice();
+    return;
+  }
+  warnIfMissing(seg.lang);
+  const pick = voiceFor(seg);
+  activeBackend = 'browser';
+  webSpeech.speak({
+    text: seg.text,
+    lang: pick.voice?.lang || langTag(seg.lang),
+    voice: pick.voice,
+    pitch: pick.pitch,
+    rate: get().speed,
+    onEnd: () => onSegmentDone(myGen),
+    onError: (e) => speakFailed(myGen, e),
+  });
+}
+
+function speakWithNeural(seg: Segment, voice: TtsVoice, myGen: number): void {
+  activeBackend = 'neural';
+  neural.speak({
+    text: seg.text,
+    voiceId: voice.id,
+    rate: get().speed,
+    onEnd: () => onSegmentDone(myGen),
+    onError: (e) => {
+      if (myGen !== generation) return;
+      if (e.kind !== 'server') {
+        speakFailed(myGen, e);
+        return;
+      }
+      // The Piper server failed: read with browser voices until the user presses play again.
+      neuralFallback = true;
+      pushNotice(
+        `Neural voices are not working right now (${e.message}). Using browser voices; press play again later to retry.`,
+        'warn',
+        'neural-fallback',
+      );
+      speakWithBrowser(seg, myGen);
+    },
+  });
+}
+
+/** Fetch the audio of the next few lines (crossing into the next page) while this one plays. */
+function preloadAfter(seg: Segment): void {
+  const PRELOAD = 3;
+  const { queue, book, page } = get();
+  const items = upcoming(queue, seg.id, PRELOAD);
+  const want = (list: Segment[]) =>
+    list.flatMap((s) => {
+      const v = neuralVoiceFor(s, true);
+      return v ? [{ voiceId: v.id, text: s.text }] : [];
+    });
+  const now = want(items);
+  neural.preload(now);
+  if (items.length >= PRELOAD || !book || page + 1 >= book.pages) return;
+  const myLoad = pageLoadId;
+  fetchScript(book, page + 1).then(
+    (next) => {
+      if (myLoad !== pageLoadId || get().book?.id !== book.id) return;
+      const first = buildQueue(next.segments, queueOptions()).slice(0, PRELOAD - items.length);
+      neural.preload([...now, ...want(first)]);
+    },
+    () => undefined,
+  );
 }
 
 /** Speak the current segment from its beginning. */
@@ -195,62 +333,30 @@ function speakCurrent(delay = SEGMENT_GAP_MS): void {
     return;
   }
   persistPosition();
-  if (!synth) {
+  const voice = neuralVoiceFor(seg);
+  if (!voice && !webSpeech.available) {
     set({ playing: false });
-    pushNotice(
-      'Speech is not available in this browser. Try Microsoft Edge or Google Chrome.',
-      'error',
-      'no-tts',
-    );
+    noSpeechNotice();
     return;
   }
-  const s = synth;
-  warnIfMissing(seg.lang);
-  const chunks = chunkText(seg.text);
-  const pick = voiceFor(seg);
-  let index = 0;
-
-  const speakNext = () => {
-    if (myGen !== generation) return;
-    const text = chunks[index++];
-    if (text === undefined) {
-      onSegmentDone(myGen);
-      return;
-    }
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = pick.voice?.lang || langTag(seg.lang);
-    if (pick.voice) u.voice = pick.voice;
-    u.pitch = pick.pitch;
-    u.rate = get().speed;
-    u.onend = () => {
-      if (myGen === generation) speakNext();
-    };
-    u.onerror = (e) => {
-      if (myGen !== generation) return;
-      if (e.error === 'interrupted' || e.error === 'canceled') return;
-      generation++;
-      set({ playing: false });
-      if (e.error === 'not-allowed') {
-        pushNotice('The browser blocked audio until you interact with the page. Press play to start.', 'warn', 'speak-error');
-      } else {
-        pushNotice(`Could not speak this line (${e.error}). Press play to try again, or skip to the next line.`, 'error', 'speak-error');
-      }
-    };
-    liveUtterance = u;
-    if (s.paused) s.resume();
-    s.speak(u);
-  };
+  if (voice) {
+    // Start fetching now, so the request overlaps the gap between lines.
+    neural.warm(voice.id, seg.text);
+    preloadAfter(seg);
+  }
 
   // Speaking immediately after cancel() can drop the new utterance in Chrome.
   pendingTimer = window.setTimeout(() => {
     pendingTimer = undefined;
-    speakNext();
+    if (myGen !== generation) return;
+    if (voice) speakWithNeural(seg, voice, myGen);
+    else speakWithBrowser(seg, myGen);
   }, delay);
 }
 
 function onSegmentDone(myGen: number): void {
   if (myGen !== generation) return;
-  liveUtterance = null;
+  activeBackend = null;
   const state = get();
   if (!state.playing) return;
   if (state.repeat) {
@@ -378,8 +484,11 @@ export function closeBook(): void {
 export async function play(): Promise<void> {
   const state = get();
   if (!state.book) return;
-  if (!synth) {
-    pushNotice('Speech is not available in this browser. Try Microsoft Edge or Google Chrome.', 'error', 'no-tts');
+  neuralFallback = false; // pressing play retries neural voices after a server failure
+  const n = useNeural.getState();
+  if (n.settings.engine === 'neural' && !n.catalog?.engine.available) await refreshCatalog();
+  if (!canSpeak()) {
+    noSpeechNotice();
     return;
   }
   set({ playing: true });
@@ -420,12 +529,13 @@ export function playFrom(segmentId: string): void {
     pushNotice('Nothing to read from here in the current reading mode.', 'info', 'nothing-here');
     return;
   }
-  if (!synth) {
+  if (!canSpeak()) {
     set({ currentId: seg.id });
     persistPosition();
-    pushNotice('Speech is not available in this browser. Try Microsoft Edge or Google Chrome.', 'error', 'no-tts');
+    noSpeechNotice();
     return;
   }
+  neuralFallback = false;
   set({ currentId: seg.id, playing: true });
   void initVoices().then(() => {
     if (get().playing && get().currentId === seg.id) speakCurrent(30);
@@ -493,7 +603,10 @@ export function reloadPage(): void {
 
 export function setSpeed(speed: number): void {
   set({ speed });
-  if (get().playing) speakCurrent(30); // restart the line so the new rate applies now
+  if (!get().playing) return;
+  // Neural audio changes speed in place (pitch preserved); a browser utterance must restart.
+  if (activeBackend === 'neural' && neural.setRate(speed)) return;
+  speakCurrent(30); // restart the line so the new rate applies now
 }
 
 export function stepSpeed(dir: 1 | -1): void {
@@ -552,21 +665,37 @@ const SAMPLES: Record<string, string> = {
 /** Play a short sample with the given voice (or the automatic choice when voiceURI is null). */
 export function previewVoice(lang: string, voiceURI: string | null): void {
   pause();
-  if (!synth) {
+  if (!webSpeech.available) {
     pushNotice('Speech is not available in this browser.', 'error', 'no-tts');
     return;
   }
   const code = primaryLang(lang);
   const voice = findVoice(get().voices, voiceURI) ?? defaultVoiceFor(code);
-  const u = new SpeechSynthesisUtterance(SAMPLES[code] ?? SAMPLES.en);
-  u.lang = voice?.lang || langTag(code);
-  if (voice) u.voice = voice;
-  u.rate = get().speed;
-  liveUtterance = u;
-  synth.speak(u);
+  webSpeech.speak({
+    text: SAMPLES[code] ?? SAMPLES.en ?? '',
+    lang: voice?.lang || langTag(code),
+    voice,
+    pitch: 1,
+    rate: get().speed,
+    onEnd: () => undefined,
+    onError: () => undefined,
+  });
 }
 
-/** For debugging in devtools: whether an utterance is in flight. */
+/** Play a short sample with a neural (Piper) voice. */
+export function previewNeuralVoice(voiceId: string, lang: string): void {
+  pause();
+  const code = primaryLang(lang);
+  neural.speak({
+    text: SAMPLES[code] ?? SAMPLES.en ?? '',
+    voiceId,
+    rate: get().speed,
+    onEnd: () => undefined,
+    onError: (e) => pushNotice(`Could not play the sample (${e.message}).`, 'error', 'neural-preview'),
+  });
+}
+
+/** For debugging in devtools: whether a line is being spoken. */
 export function isSpeaking(): boolean {
-  return liveUtterance !== null && (synth?.speaking ?? false);
+  return webSpeech.speaking || neural.speaking;
 }

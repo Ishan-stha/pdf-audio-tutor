@@ -1,11 +1,47 @@
 import { useId, useMemo } from 'react';
 import { previewVoice, setVoiceSettings } from '../player/engine';
+import type { SpeechEngineKind } from '../player/neural';
+import { setNeuralSettings, useNeural } from '../player/neuralStore';
 import { primaryLang } from '../player/queue';
 import { usePlayer, type VoiceSettings } from '../player/store';
 import { bestVoice, languageName, voiceGender, voicesFor } from '../player/voices';
 import type { Gender } from '../types';
 import { SpeakerIcon } from './Icons';
 import { Modal } from './Modal';
+import { NeuralVoiceSettings } from './NeuralVoiceSettings';
+
+/** Browser voices (Web Speech API) or neural Piper voices from the local server. */
+function EngineChoice() {
+  const engine = useNeural((s) => s.settings.engine);
+  const options: { value: SpeechEngineKind; label: string; hint: string }[] = [
+    { value: 'browser', label: 'Browser voices', hint: 'The voices of your browser and system. Nothing to install.' },
+    {
+      value: 'neural',
+      label: 'Neural voices (Piper, offline)',
+      hint: 'Natural voices that run on this computer. Needed for MP3 export.',
+    },
+  ];
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1 text-lg font-bold text-metro dark:text-metro-light">Voices</legend>
+      {options.map((o) => (
+        <label key={o.value} className="flex cursor-pointer items-start gap-2 text-sm">
+          <input
+            type="radio"
+            name="speech-engine"
+            className="mt-1 accent-metro"
+            checked={engine === o.value}
+            onChange={() => setNeuralSettings({ engine: o.value })}
+          />
+          <span>
+            <span className="font-semibold">{o.label}</span>
+            <span className="block text-stone-600 dark:text-stone-300">{o.hint}</span>
+          </span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
 
 type Props = { open: boolean; onClose: () => void };
 
@@ -78,6 +114,7 @@ export function SettingsDialog({ open, onClose }: Props) {
   const voices = usePlayer((s) => s.voices);
   const settings = usePlayer((s) => s.voiceSettings);
   const ttsAvailable = usePlayer((s) => s.ttsAvailable);
+  const engine = useNeural((s) => s.settings.engine);
 
   const langs = useMemo(() => {
     const set = new Set<string>();
@@ -103,6 +140,15 @@ export function SettingsDialog({ open, onClose }: Props) {
         </button>
       }
     >
+      <div className="mb-6 flex flex-col gap-6">
+        <EngineChoice />
+        {engine === 'neural' && <NeuralVoiceSettings langs={langs} />}
+        {engine === 'neural' && (
+          <h3 className="-mb-3 border-t border-line pt-5 text-lg font-bold text-metro dark:border-night-3 dark:text-metro-light">
+            Browser voices (used where no neural voice is installed)
+          </h3>
+        )}
+      </div>
       {!ttsAvailable ? (
         <p className="text-sm">Speech is not available in this browser. Try Microsoft Edge or Google Chrome.</p>
       ) : voices.length === 0 ? (

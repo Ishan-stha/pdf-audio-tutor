@@ -1,0 +1,12 @@
+# Optional: neural voices (Piper, offline) and MP3 export. About 160 MB installed, plus about
+# 60-75 MB per voice, downloaded from Hugging Face when you install it in the app.
+# Piper is GPL-3.0. The app never imports it: it runs Piper's own command-line program as a
+# separate process (see backend/app/tts.py and the README).
+-r requirements.txt
+piper-tts==1.9.0
+lameenc==1.9.0
+numpy>=1.26
+# onnxruntime 1.21 and newer crash on import (access violation) in Python builds that ship an older
+# Microsoft C++ runtime next to python.exe, such as Anaconda (msvcp140.dll 14.29). 1.20.1 works with
+# every Windows Python up to 3.13 and synthesizes just as fast.
+onnxruntime<1.21; sys_platform == "win32" and python_version < "3.14"

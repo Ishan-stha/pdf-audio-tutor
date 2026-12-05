@@ -4,9 +4,11 @@
  * - Page loads: network first, so a new version shows up at once; the cached shell is the fallback.
  * - Built files under /assets/ have content hashes in their names, so they are cached forever.
  * - Fonts: cached after first use.
+ * Only good responses are cached: a script served with the wrong type (as Windows Python once did
+ * for pdf.js's .mjs worker) would otherwise be stuck in the cache for good.
  * Bump VERSION to drop old caches.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 const PRECACHE = ['/', '/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png', '/icons/icon-512.png'];
@@ -24,11 +26,20 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function cacheable(request, res) {
+  if (res.type === 'opaque') return true; // cross-origin fonts: status is hidden, but fine to keep
+  if (!res.ok) return false;
+  if (/\.m?js$/.test(new URL(request.url).pathname)) {
+    return /javascript/.test(res.headers.get('content-type') || '');
+  }
+  return true;
+}
+
 async function cacheFirst(request) {
   const hit = await caches.match(request);
   if (hit) return hit;
   const res = await fetch(request);
-  if (res.ok || res.type === 'opaque') (await caches.open(ASSETS)).put(request, res.clone());
+  if (cacheable(request, res)) (await caches.open(ASSETS)).put(request, res.clone());
   return res;
 }
 

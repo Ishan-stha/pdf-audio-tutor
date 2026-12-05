@@ -1,4 +1,5 @@
-import type { Book, PageScript } from './types';
+import { filenameFromDisposition, type InstallInfo, type NeuralLangPrefs, type TtsCatalog } from './player/neural';
+import type { Book, Gender, PageScript, ReadingMode } from './types';
 
 const BASE = '/api';
 
@@ -127,4 +128,81 @@ export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error && err.message) return err.message;
   return 'Something went wrong.';
+}
+
+// ---------------------------------------------------------------- neural voices (Piper) and MP3 export
+
+export function getTtsCatalog(): Promise<TtsCatalog> {
+  return request<TtsCatalog>('/tts/voices');
+}
+
+export function installTtsVoice(id: string): Promise<InstallInfo> {
+  return request<InstallInfo>(`/tts/voices/${encodeURIComponent(id)}/install`, { method: 'POST' });
+}
+
+/** Raw fetch that turns error responses into ApiError, like request() does. */
+async function fetchOk(path: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(BASE + path, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError(NETWORK_MESSAGE, 0);
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    if ((res.status === 502 || res.status === 504) && !body) throw new ApiError(NETWORK_MESSAGE, res.status);
+    throw new ApiError(messageFromBody(body, res.status), res.status);
+  }
+  return res;
+}
+
+/** WAV audio of `text` read by a Piper voice. */
+export async function fetchTtsAudio(voice: string, text: string, signal?: AbortSignal): Promise<Blob> {
+  const res = await fetchOk('/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ voice, text }),
+    signal,
+  });
+  return res.blob();
+}
+
+export type ExportBody = {
+  first_page: number;
+  last_page: number;
+  mode: ReadingMode;
+  read_phonetics: boolean;
+  voices: Record<string, NeuralLangPrefs>;
+  genders: Record<string, Gender>;
+};
+
+export type PrepareResult = { page: number; lines: number; cached: number; skipped: number; seconds: number };
+
+/** Synthesize one page of an export into the server's cache (for progress). `page` is 1-based. */
+export function prepareExport(bookId: string, body: ExportBody, page: number, signal?: AbortSignal): Promise<PrepareResult> {
+  return request<PrepareResult>(`/books/${encodeURIComponent(bookId)}/export/prepare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, page }),
+    signal,
+  });
+}
+
+export type ExportResult = { blob: Blob; filename: string; seconds: number; skipped: number };
+
+export async function exportAudio(bookId: string, body: ExportBody, signal?: AbortSignal): Promise<ExportResult> {
+  const res = await fetchOk(`/books/${encodeURIComponent(bookId)}/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const fallback = `pages ${body.first_page}-${body.last_page}.mp3`;
+  return {
+    blob: await res.blob(),
+    filename: filenameFromDisposition(res.headers.get('Content-Disposition'), fallback),
+    seconds: Number(res.headers.get('X-Export-Seconds') ?? 0),
+    skipped: Number(res.headers.get('X-Export-Skipped') ?? 0),
+  };
 }

@@ -5,7 +5,8 @@ every line of every page. English explanations are read by an English voice and 
 voice, switching mid-sentence. Pronunciation guides like *(bohN-zhoohr)* are skipped, and each character in a
 dialogue gets their own male or female voice.
 
-> Status: early development. Phases 0–3 are built: reader, player, dialogue voices, and computer vision for scanned PDFs.
+> Status: early development. Phases 0–3 and 5 are built: reader, player, dialogue voices, computer vision for
+> scanned PDFs, and offline neural voices with MP3 export.
 
 ## Why
 
@@ -24,6 +25,9 @@ character in a conversation the same voice. This app understands how a textbook 
 - **Player**: play/pause, previous/next line, previous/next page, jump to page, 0.5×–2× speed, repeat line,
   click any line on the page to start there, live highlight on the PDF
 - **Reading modes**: everything, French only, English only
+- **Neural voices** (optional): natural Piper voices that run on your computer, a male and a female voice per
+  language, with the next lines prepared while one plays
+- **MP3 export**: save a range of pages as one MP3, read the way the player reads them
 - **Scanned PDFs**: pages with no text layer are read with computer vision (OCR), and a small CNN trained for
   this project puts bold and italic back, so the typography rules work on scans too
 
@@ -56,6 +60,34 @@ found 12 image-only pages, which go to OCR.
 - With both, the scanned sample page gives the same script as the original: speakers, genders, languages,
   headings and skipped pronunciation guides.
 
+### Neural voices and MP3 export
+
+Browser voices differ from one browser to the next, and some have no French voice at all. For the same natural
+voices everywhere, install [Piper](https://github.com/OHF-Voice/piper1-gpl), a free text-to-speech engine that runs
+offline on the CPU:
+
+```bash
+cd backend
+pip install -r requirements-tts.txt   # about 160 MB (Piper, onnxruntime, lameenc for MP3)
+```
+
+Restart the server, open **Voice settings**, choose **Neural voices (Piper, offline)** and click **Install** for
+each voice you want (about 60–75 MB each, downloaded once from Hugging Face). The defaults are Siwis and Gilles in
+French, Kathleen and Joe in English; all voices and their licences are listed in [docs/voices.md](docs/voices.md).
+
+- Dialogue characters get the female or male voice of their language; other lines get the voice you pick as narrator.
+- Synthesized lines are cached on disk (500 MB by default, `PDF_AUDIO_TTS_CACHE_MB`), so a line is only made once.
+- On a laptop CPU Piper reads 8–14 seconds of speech per second of work, and the player prepares the next three
+  lines while one plays, so there is no gap. If Piper fails, the player falls back to browser voices.
+- **Export audio** (download button in the player) saves up to 30 pages as one MP3, with short pauses between
+  lines and longer ones between pages. It needs no ffmpeg.
+
+Piper is licensed under GPL-3.0, while this app is MIT: the app does not include or import Piper, it runs Piper's
+own command-line program as a separate process, and only if you install it yourself.
+
+On Windows with Anaconda Python, onnxruntime 1.21 and newer crash on import; `requirements-tts.txt` installs 1.20.1
+on Windows for that reason. If the settings say Piper failed to start, run `pip install "onnxruntime<1.21"`.
+
 ## Quick start
 
 Requirements: Python 3.12+, Node 20+.
@@ -67,6 +99,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements-dev.txt
 pip install -r requirements-ocr.txt   # optional: OCR for scanned PDFs (PyTorch, a few hundred MB)
+pip install -r requirements-tts.txt   # optional: neural voices and MP3 export (Piper, about 160 MB)
 uvicorn app.main:app --reload     # http://127.0.0.1:8000
 
 # frontend (second terminal)
@@ -85,7 +118,7 @@ Inspect what the parser sees on a page: `python scripts/dump_page.py <file.pdf> 
 
 ```
 backend/   FastAPI app, PDF parser, OCR + style CNN, tests, training script
-docs/      OCR benchmark and style-CNN report
+docs/      OCR benchmark, style-CNN report, neural voice list
 frontend/  React + TypeScript + Vite reader and player
 samples/   script that builds a copyright-free sample lesson PDF
 ```
@@ -96,7 +129,7 @@ samples/   script that builds a copyright-free sample lesson PDF
 2. ✅ Dialogue speakers and voices
 3. ✅ Computer vision for scanned PDFs (docTR OCR + our own font-style CNN, free and local)
 4. ⏸ Optional AI agent for unusual layouts (bring your own API key)
-5. ⏳ Neural voices (Piper, offline), audio cache, MP3 export
+5. ✅ Neural voices (Piper, offline), audio cache, MP3 export
 6. ⏳ Installable PWA, live demo (CI ✅)
 
 ## Copyright

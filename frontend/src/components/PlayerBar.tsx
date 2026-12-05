@@ -11,10 +11,13 @@ import {
   setSpeed,
   togglePlay,
 } from '../player/engine';
+import { useNeural } from '../player/neuralStore';
 import { SPEEDS, useCurrentSegment, usePlayer } from '../player/store';
 import { languageName } from '../player/voices';
 import type { ReadingMode } from '../types';
+import { ExportDialog } from './ExportDialog';
 import {
+  DownloadIcon,
   MoreIcon,
   NextLineIcon,
   NextPageIcon,
@@ -68,6 +71,9 @@ export function PlayerBar({ onOpenSettings }: Props) {
   const barRef = useRef<HTMLDivElement>(null);
   usePublishHeight(barRef);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  // MP3 export reads with Piper, so it is offered only when the server has it.
+  const canExport = useNeural((s) => !!s.catalog?.engine.available);
   const optionsId = useId();
   const speedId = useId();
   const modeId = useId();
@@ -198,12 +204,25 @@ export function PlayerBar({ onOpenSettings }: Props) {
               <span>Pronunciation</span>
             </Toggle>
 
+            {canExport && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setExportOpen(true)}
+                aria-label="Export audio as MP3"
+                title="Export audio as MP3"
+              >
+                <DownloadIcon />
+              </button>
+            )}
+
             <button type="button" className="icon-btn" onClick={onOpenSettings} aria-label="Voice settings" title="Voice settings">
               <SettingsIcon />
             </button>
           </div>
         </div>
       </div>
+      {canExport && <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} />}
     </div>
   );
 }

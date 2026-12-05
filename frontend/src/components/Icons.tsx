@@ -131,6 +131,11 @@ export const MoreIcon = (p: IconProps) => (
     <circle cx="19" cy="12" r="1.5" fill="currentColor" />
   </Svg>
 );
+export const DownloadIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" />
+  </Svg>
+);
 
 export function Spinner({ size = 20, className = '' }: { size?: number; className?: string }) {
   return (

@@ -2,6 +2,11 @@
 *.pdf
 !samples/sample-french-lesson.pdf
 backend/data/
+# Neural voice models and generated audio, wherever PDF_AUDIO_DATA points
+*.onnx
+*.onnx.json
+*.wav
+*.mp3
 
 # Python
 .venv/

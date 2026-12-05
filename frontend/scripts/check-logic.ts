@@ -6,6 +6,17 @@ import assert from 'node:assert/strict';
 import { buildQueue, chunkText, startIndexFor, type QueueOptions } from '../src/player/queue.ts';
 import { SpeakerVoiceMap, bestVoice, langTag, voiceGender, type VoiceLike } from '../src/player/voices.ts';
 import { cleanOverrides, genderWithOverrides as effectiveGender, speakerKey } from '../src/player/speakerRules.ts';
+import {
+  LruMap,
+  audioKey,
+  cleanNeuralSettings,
+  filenameFromDisposition,
+  neuralParts,
+  parsePageRange,
+  pickNeuralVoice,
+  upcoming,
+  type TtsVoice,
+} from '../src/player/neural.ts';
 import type { Segment } from '../src/types.ts';
 
 let passed = 0;
@@ -137,6 +148,79 @@ test('speaker overrides: user choice wins, names match loosely, bad data ignored
   assert.equal(effectiveGender('Sophie', 'f', o), 'f'); // no override: the parser's guess
   assert.equal(effectiveGender(null, 'm', o), 'm');
   assert.deepEqual(cleanOverrides('not an object'), {});
+});
+
+// ---------------------------------------------------------------- neural voices (Piper)
+
+const tv = (id: string, lang: string, gender: 'f' | 'm', isDefault = false, installed = true): TtsVoice => ({
+  id, name: id, lang, gender, quality: 'medium', license: 'CC0', source: '', size_bytes: 1,
+  default: isDefault, installed, install: { state: installed ? 'installed' : 'idle', received: 0, total: 0, error: null },
+});
+const catalog = [
+  tv('fr-f', 'fr', 'f', true), tv('fr-m', 'fr', 'm', true), tv('fr-m2', 'fr', 'm'),
+  tv('en-f', 'en', 'f', true), tv('en-m', 'en', 'm', true), tv('only-it', 'it', 'm', true),
+];
+
+// Same cases as test_pick_voice in backend/tests/test_export.py: the export must use the player's voices.
+test('neural: voice by gender, narrator for other lines, defaults and fallbacks', () => {
+  const id = (v: TtsVoice | null) => v?.id ?? null;
+  const prefs = { fr: { f: null, m: 'fr-m2', narrator: 'm' as const } };
+  assert.equal(id(pickNeuralVoice('fr', 'f', {}, catalog)), 'fr-f');
+  assert.equal(id(pickNeuralVoice('fr-FR', 'm', prefs, catalog)), 'fr-m2');
+  assert.equal(id(pickNeuralVoice('fr', null, prefs, catalog)), 'fr-m2'); // narrator is male here
+  assert.equal(id(pickNeuralVoice('en', null, {}, catalog)), 'en-f'); // narrator defaults to female
+  const bad = { fr: { f: 'en-f', m: 'nope', narrator: 'f' as const } };
+  assert.equal(id(pickNeuralVoice('fr', 'f', bad, catalog)), 'fr-f'); // other language -> default
+  assert.equal(id(pickNeuralVoice('fr', 'm', bad, catalog)), 'fr-m'); // unknown -> default
+  assert.equal(id(pickNeuralVoice('it', 'f', {}, catalog)), 'only-it'); // no female voice: the other gender
+  assert.equal(pickNeuralVoice('de', 'f', {}, catalog), null);
+});
+test('neural: saved settings are cleaned', () => {
+  assert.deepEqual(cleanNeuralSettings(null), { engine: 'browser', voices: {} });
+  assert.deepEqual(cleanNeuralSettings({ engine: 'neural', voices: { 'FR-ca': { f: 'x', m: 3, narrator: 'm' }, en: 'bad' } }), {
+    engine: 'neural',
+    voices: { fr: { f: 'x', m: null, narrator: 'm' } },
+  });
+  assert.equal(cleanNeuralSettings({ engine: 'cloud' }).engine, 'browser');
+});
+test('neural: whole segments are one request unless over the server limit', () => {
+  assert.deepEqual(neuralParts('  Bonjour\n tout  le monde. ', 2000), ['Bonjour tout le monde.']);
+  assert.deepEqual(neuralParts('   ', 2000), []);
+  const long = 'Une phrase de test assez longue. '.repeat(10);
+  const parts = neuralParts(long, 100);
+  assert.ok(parts.length > 1 && parts.every((p) => p.length <= 100));
+  assert.equal(audioKey('v', ' a  b '), audioKey('v', 'a b'));
+  assert.notEqual(audioKey('v', 'a'), audioKey('w', 'a'));
+});
+test('neural: preload window is the next lines of the queue', () => {
+  const q = ['a', 'b', 'c', 'd', 'e'].map((x) => seg(x, 'fr', 'text'));
+  assert.deepEqual(ids(upcoming(q, 'a', 3)), ['b', 'c', 'd']);
+  assert.deepEqual(ids(upcoming(q, 'd', 3)), ['e']);
+  assert.deepEqual(ids(upcoming(q, 'e', 3)), []);
+});
+test('neural: LRU map evicts least recently used and reports it', () => {
+  const evicted: string[] = [];
+  const m = new LruMap<number>(2, (_, k) => evicted.push(k));
+  m.set('a', 1);
+  m.set('b', 2);
+  assert.equal(m.get('a'), 1); // a is now the most recent
+  m.set('c', 3);
+  assert.deepEqual(evicted, ['b']);
+  assert.deepEqual(m.keys(), ['a', 'c']);
+  m.clear();
+  assert.deepEqual(evicted, ['b', 'a', 'c']);
+  assert.equal(m.size, 0);
+});
+test('export: page range checks match the server', () => {
+  assert.deepEqual(parsePageRange('2', ' 4 ', 5, 10), { first: 2, last: 4 });
+  const cases: [string, string, string][] = [['0', '2', 'start at 1'], ['3', '2', 'after'], ['1', '6', '5 pages'], ['1', '5', 'at most 3'], ['x', '2', 'whole']];
+  for (const [a, b, msg] of cases) {
+    const r = parsePageRange(a, b, 5, 3);
+    assert.ok('error' in r && r.error.includes(msg), `${a}-${b}: ${JSON.stringify(r)}`);
+  }
+  assert.equal(filenameFromDisposition(`attachment; filename="Lecon p1-2.mp3"; filename*=UTF-8''Le%C3%A7on%20p1-2.mp3`, 'x'), 'Leçon p1-2.mp3');
+  assert.equal(filenameFromDisposition('attachment; filename="a.mp3"', 'x'), 'a.mp3');
+  assert.equal(filenameFromDisposition(null, 'x.mp3'), 'x.mp3');
 });
 
 console.log(`\n${passed} checks passed`);
