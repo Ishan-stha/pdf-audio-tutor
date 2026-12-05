@@ -90,9 +90,23 @@ def delete_book(book_id: str) -> None:
     shutil.rmtree(_dir(book_id))
 
 
+def _ocr_engine() -> str | None:
+    from . import ocr
+
+    eng = ocr.engine()
+    return eng.name if eng else None
+
+
 def _cached(d: Path, n: int) -> dict | None:
     f = d / "pages" / f"{n}.json"
-    return json.loads(f.read_text("utf-8")) if f.exists() else None
+    if not f.exists():
+        return None
+    hit = json.loads(f.read_text("utf-8"))
+    # A scanned page saved while no OCR engine was available is read again once one is,
+    # instead of staying "scanned, no text" for good.
+    if hit["script"].get("needs_ocr") and hit.get("ocr") is None and _ocr_engine() is not None:
+        return None
+    return hit
 
 
 def get_page(book_id: str, n: int) -> PageScript:
@@ -116,5 +130,7 @@ def get_page(book_id: str, n: int) -> PageScript:
             carry = Carry()
         script, end = parse_page(doc, n, carry, **args)
     out = {"script": script.model_dump(), "carry": {"speaker": end.speaker, "genders": end.genders}}
+    if script.needs_ocr:
+        out["ocr"] = _ocr_engine()
     (d / "pages" / f"{n}.json").write_text(json.dumps(out, ensure_ascii=False), "utf-8")
     return script
