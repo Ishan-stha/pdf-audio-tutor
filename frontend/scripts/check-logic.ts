@@ -18,6 +18,7 @@ import {
   type TtsVoice,
 } from '../src/player/neural.ts';
 import { isShadowLine, isShadowTimes, shadowPauseMs, shadowStep } from '../src/player/shadow.ts';
+import { pickViewPage, visibleFraction } from '../src/player/viewport.ts';
 import type { Segment } from '../src/types.ts';
 
 let passed = 0;
@@ -240,6 +241,26 @@ test('shadowing: target-language lines only, N plays, pause sized to the line', 
   assert.equal(shadowPauseMs(NaN), 1500);
   assert.equal(isShadowTimes(2), true);
   assert.equal(isShadowTimes(5), false);
+});
+
+test('page in view: the page filling most of the screen, steady between two pages', () => {
+  // Visible band 56..800 (header above, player bar below); pages 1000px tall with 16px gaps.
+  const box = (index: number, top: number, height = 1000) => ({ index, top, bottom: top + height });
+  assert.equal(visibleFraction(box(0, 56), 56, 800), 1);
+  assert.equal(visibleFraction(box(0, -2000), 56, 800), 0);
+  assert.equal(visibleFraction(box(0, 100, 300), 56, 800), 1); // a short page fully on screen
+  // Page 1 covers most of the screen.
+  assert.equal(pickViewPage([box(0, -800), box(1, 216)], 0, 56, 800), 1);
+  // About half and half: keep the current page instead of flickering.
+  assert.equal(pickViewPage([box(0, -560), box(1, 456)], 0, 56, 800), 0); // 52% vs 46%;
+  assert.equal(pickViewPage([box(0, -575), box(1, 441)], 1, 56, 800), 1);
+  // Ties go to the earlier page when there is no current page on screen.
+  assert.equal(pickViewPage([box(4, 60, 300), box(3, 400, 300)], null, 56, 800), 3);
+  // A page the reader jumped to stays chosen at the end of the book, where it cannot reach the top.
+  assert.equal(pickViewPage([box(8, 60, 300), box(9, 376, 300)], 9, 56, 800), 9);
+  // Nothing on screen.
+  assert.equal(pickViewPage([box(0, 2000)], 0, 56, 800), null);
+  assert.equal(pickViewPage([], 0, 56, 800), null);
 });
 
 console.log(`\n${passed} checks passed`);
