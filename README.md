@@ -5,8 +5,9 @@ every line of every page. English explanations are read by an English voice and 
 voice, switching mid-sentence. Pronunciation guides like *(bohN-zhoohr)* are skipped, and each character in a
 dialogue gets their own male or female voice.
 
-> Status: early development. Phases 0–3 and 5 are built: reader, player, dialogue voices, computer vision for
-> scanned PDFs, and offline neural voices with MP3 export.
+> Status: early development. Everything that is free is built: reader, player, dialogue voices, shadowing,
+> computer vision for scanned PDFs, offline neural voices with MP3 export, and an installable app. Next: a live
+> demo and an optional AI agent for unusual layouts.
 
 ## Why
 
@@ -21,15 +22,18 @@ character in a conversation the same voice. This app understands how a textbook 
   brackets after a French phrase is a pronunciation guide, which gets skipped
 - **Dialogues**: finds speaker labels ("Marc:"), works out each speaker's gender from names, titles
   ("Madame Rivet"), context ("his wife Christine") and French agreement ("Enchant**ée**"), and keeps a
-  voice per character, even across page breaks
+  voice per character, even across page breaks. A **Speakers** panel shows each guess and why, and lets you
+  correct it for the whole book
 - **Player**: play/pause, previous/next line, previous/next page, jump to page, 0.5×–2× speed, repeat line,
   click any line on the page to start there, live highlight on the PDF
 - **Reading modes**: everything, French only, English only
+- **Shadowing**: hear each French line once, twice or three times, with a pause after each play to say it back
 - **Neural voices** (optional): natural Piper voices that run on your computer, a male and a female voice per
   language, with the next lines prepared while one plays
 - **MP3 export**: save a range of pages as one MP3, read the way the player reads them
 - **Scanned PDFs**: pages with no text layer are read with computer vision (OCR), and a small CNN trained for
   this project puts bold and italic back, so the typography rules work on scans too
+- **Installable**: add it to your desktop or phone home screen like an app (PWA)
 
 ## How it works
 
@@ -40,6 +44,31 @@ PDF ──► extract characters with font + position (PyMuPDF)
     ──► classify each run: language (lingua + typography prior), pronunciation guide, heading, speaker label
     ──► dialogue pass: attach lines to speakers, infer gender, carry state across pages
     ──► page script (JSON, cached) ──► browser voices (Web Speech API) + highlight boxes on the PDF
+```
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser (React + TypeScript)"]
+        UI["Reader: PDF view (pdf.js),<br/>script panel, speakers panel"]
+        Player["Player engine<br/>queue · shadowing · preload"]
+        WS["Browser voices<br/>(Web Speech API)"]
+        UI <--> Player
+        Player --> WS
+    end
+    subgraph Server["Local server (FastAPI)"]
+        API["REST API"]
+        Parser["Page parser<br/>PyMuPDF · lingua · rules"]
+        OCR["OCR<br/>docTR + style CNN"]
+        TTS["Neural voices<br/>Piper (separate process)"]
+        Cache[("Page scripts<br/>audio cache")]
+        API --> Parser
+        Parser -- "no text layer" --> OCR
+        API --> TTS
+        Parser --> Cache
+        TTS --> Cache
+    end
+    Player -- "page scripts" --> API
+    Player -- "audio (optional)" --> API
 ```
 
 On *French For Dummies* (480 pages) the parser processes the whole book in about 7.5 s (16 ms per page) with no
@@ -126,11 +155,11 @@ samples/   script that builds a copyright-free sample lesson PDF
 ## Roadmap
 
 1. ✅ Reader, player, language tagging, pronunciation-guide skipping
-2. ✅ Dialogue speakers and voices
+2. ✅ Dialogue speakers and voices, speaker corrections, shadowing
 3. ✅ Computer vision for scanned PDFs (docTR OCR + our own font-style CNN, free and local)
 4. ⏸ Optional AI agent for unusual layouts (bring your own API key)
 5. ✅ Neural voices (Piper, offline), audio cache, MP3 export
-6. ⏳ Installable PWA, live demo (CI ✅)
+6. ⏳ Live demo and demo video (installable PWA ✅, CI ✅)
 
 ## Copyright
 
