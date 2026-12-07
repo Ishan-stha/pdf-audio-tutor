@@ -119,9 +119,39 @@ def test_oversized_bodies_are_refused_early(demo, monkeypatch):
 def test_rate_limit_is_per_address(demo, monkeypatch):
     monkeypatch.setitem(hosted.RATES, "page", (2, 60))
     url = "/api/books/nope/pages/0"
-    one, two = A | {"X-Forwarded-For": "1.1.1.1, 10.0.0.1"}, A | {"X-Forwarded-For": "2.2.2.2"}
+    one, two = A | {"X-Forwarded-For": "1.1.1.1"}, A | {"X-Forwarded-For": "2.2.2.2"}
     assert [demo.get(url, headers=one).status_code for _ in range(3)] == [404, 404, 429]
     assert demo.get(url, headers=two).status_code == 404
+
+
+def test_a_made_up_address_gives_no_new_allowance(demo, monkeypatch):
+    monkeypatch.setitem(hosted.RATES, "page", (2, 60))
+
+    def get(forwarded):  # what the visitor sent, then the real address, added by the proxy
+        headers = [*A.items(), *(("X-Forwarded-For", f) for f in forwarded)]
+        return demo.get("/api/books/nope/pages/0", headers=headers).status_code
+
+    assert [get(["203.0.113.1, 1.1.1.1"]), get(["203.0.113.2, 1.1.1.1"])] == [404, 404]
+    assert get(["203.0.113.3, 1.1.1.1"]) == 429
+    assert get(["203.0.113.3, 198.51.100.9, 1.1.1.1"]) == 429
+    assert get(["203.0.113.4", "1.1.1.1"]) == 429  # as two headers
+    assert get(["1.1.1.1"]) == 429
+    assert get(["1.1.1.1, 2.2.2.2"]) == 404  # pretending to be a blocked visitor does not block you
+
+
+@pytest.mark.parametrize(("forwarded", "expected"), [
+    (None, "testclient"),
+    ("", "testclient"),
+    ("1.1.1.1", "1.1.1.1"),
+    ("2001:db8:1:2:aaaa::1", "2001:db8:1:2::/64"),
+    ("2001:db8:1:2:bbbb::2", "2001:db8:1:2::/64"),
+    ("x" * 500, "x" * 64),
+])
+def test_client_address(forwarded, expected):
+    from starlette.requests import Request
+    headers = [] if forwarded is None else [(b"x-forwarded-for", forwarded.encode())]
+    request = Request({"type": "http", "headers": headers, "client": ("testclient", 1)})
+    assert hosted.client_ip(request) == expected
 
 
 def test_a_gate_lets_a_few_wait_their_turn(demo):

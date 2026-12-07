@@ -5,9 +5,12 @@ every line of every page. English explanations are read by an English voice and 
 voice, switching mid-sentence. Pronunciation guides like *(bohN-zhoohr)* are skipped, and each character in a
 dialogue gets their own male or female voice.
 
+**[Try the live demo](https://ishan57-pdf-audio-tutor.hf.space)** (no account needed): press *Try the sample lesson*, or
+upload a PDF of your own. It runs on a small free server, so it can take a minute to wake up.
+
 > Status: early development. Everything that is free is built: reader, player, dialogue voices, shadowing,
-> computer vision for scanned PDFs, offline neural voices with MP3 export, and an installable app. Next: a live
-> demo and an optional AI agent for unusual layouts.
+> computer vision for scanned PDFs, offline neural voices with MP3 export, an installable app and a live demo.
+> Next: an optional AI agent for unusual layouts.
 
 ## Why
 
@@ -186,7 +189,7 @@ samples/   script that builds a copyright-free sample lesson PDF
 3. ✅ Computer vision for scanned PDFs (docTR OCR + our own font-style CNN, free and local)
 4. ⏸ Optional AI agent for unusual layouts (bring your own API key)
 5. ✅ Neural voices (Piper, offline), audio cache, MP3 export
-6. ⏳ Live demo and demo video (installable PWA ✅, CI ✅)
+6. ⏳ Demo video (live demo ✅, installable PWA ✅, CI ✅)
 
 ## Copyright
 
