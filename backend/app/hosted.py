@@ -12,6 +12,7 @@ nothing here applies.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
 import shutil
@@ -186,8 +187,8 @@ THREADS = 140
 # queue up by themselves at the OCR and Piper locks.
 uploads, pages, speech, exports = Gate(3, 25, 45), Gate(40), Gate(30), Gate(2, 10, 60)
 
-# kind -> (requests, seconds) per IP address. Generous for a person, tight for a script. Addresses can be
-# shared or faked, so the gates and caps above are what really protects the server.
+# kind -> (requests, seconds) per IP address. Generous for a person, tight for a script. One person can have
+# many addresses, so the gates and caps above still matter.
 RATES = {"upload": (20, 3600), "page": (600, 600), "speech": (900, 600), "export": (60, 3600)}
 _MAX_TRACKED = 20_000
 _hits: dict[tuple[str, str], deque[float]] = {}
@@ -195,8 +196,20 @@ _hits_lock = threading.Lock()
 
 
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return (forwarded or (request.client.host if request.client else "?"))[:64]
+    """The visitor's address as Hugging Face's proxy saw it.
+
+    The proxy adds it to the end of X-Forwarded-For (checked on a Space, December 2026). Whatever comes before
+    it was sent by the visitor and can be made up. Behind a different chain of proxies, check this again.
+    """
+    last = ",".join(request.headers.getlist("x-forwarded-for")).split(",")[-1].strip()
+    address = last or (request.client.host if request.client else "?")
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address[:64]
+    if ip.version == 6:  # a home connection has a whole /64 to pick from
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
 
 
 def rate(kind: str, request: Request) -> None:
