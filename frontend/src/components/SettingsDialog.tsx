@@ -5,6 +5,7 @@ import { setNeuralSettings, useNeural } from '../player/neuralStore';
 import { primaryLang } from '../player/queue';
 import { usePlayer, type VoiceSettings } from '../player/store';
 import { bestVoice, languageName, voiceGender, voicesFor } from '../player/voices';
+import { useServer } from '../server';
 import type { Gender } from '../types';
 import { SpeakerIcon } from './Icons';
 import { Modal } from './Modal';
@@ -13,12 +14,13 @@ import { NeuralVoiceSettings } from './NeuralVoiceSettings';
 /** Browser voices (Web Speech API) or neural Piper voices from the local server. */
 function EngineChoice() {
   const engine = useNeural((s) => s.settings.engine);
+  const hosted = useServer((s) => s.hosted);
   const options: { value: SpeechEngineKind; label: string; hint: string }[] = [
     { value: 'browser', label: 'Browser voices', hint: 'The voices of your browser and system. Nothing to install.' },
     {
       value: 'neural',
-      label: 'Neural voices (Piper, offline)',
-      hint: 'Natural voices that run on this computer. Needed for MP3 export.',
+      label: hosted ? 'Neural voices (Piper)' : 'Neural voices (Piper, offline)',
+      hint: `Natural voices that run on ${hosted ? 'the demo server' : 'this computer'}. Needed for MP3 export.`,
     },
   ];
   return (

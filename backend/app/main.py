@@ -10,23 +10,34 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import export, store, tts
+from . import export, hosted, store, tts
 from .models import Book, PageScript
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = ROOT / "samples" / "sample-french-lesson.pdf"
-MAX_UPLOAD = 200 * 1024 * 1024
 
-app = FastAPI(title="PDF Audio Tutor", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if hosted.enabled():
+        hosted.start()
+    yield
+    hosted.stop()
+
+
+app = FastAPI(title="PDF Audio Tutor", version="0.1.0", lifespan=lifespan)
+app.add_middleware(hosted.HostedMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -44,64 +55,90 @@ def health() -> dict:
     return {"ok": True}
 
 
+@app.get("/api/config")
+def config() -> dict:
+    return hosted.config()
+
+
+def _shelf(x_session: Annotated[str | None, Header()] = None) -> Path:
+    """Where this request's books are: the one library of a local app, or the visitor's own on a public demo."""
+    return hosted.shelf(x_session) if hosted.enabled() else store.BOOKS
+
+
+Shelf = Annotated[Path, Depends(_shelf)]
+
+
 @app.get("/api/books", response_model=list[Book])
-def books() -> list[Book]:
-    return store.list_books()
+def books(shelf: Shelf) -> list[Book]:
+    return store.list_books(shelf)
 
 
 @app.post("/api/books", response_model=Book, status_code=201)
-async def upload(file: UploadFile = File(...), base_lang: str = Form("en"), target_lang: str = Form("fr")) -> Book:
-    data = await file.read(MAX_UPLOAD + 1)
-    if len(data) > MAX_UPLOAD:
-        raise HTTPException(413, "The PDF is larger than 200 MB.")
-    try:
-        return store.add_book(data, file.filename or "book.pdf", base_lang, target_lang)
-    except store.BadPdf as e:
-        raise HTTPException(400, str(e)) from e
+def upload(request: Request, shelf: Shelf, file: UploadFile = File(...),
+           base_lang: str = Form("en"), target_lang: str = Form("fr")) -> Book:
+    hosted.rate("upload", request)
+    with hosted.uploads():
+        limit = hosted.max_upload_mb() * hosted.MB
+        data = file.file.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(413, f"The PDF is larger than {hosted.max_upload_mb()} MB.")
+        if hosted.enabled():
+            hosted.check_room(shelf, len(data), SAMPLE.name)
+        try:
+            return store.add_book(data, file.filename or "book.pdf", base_lang, target_lang, shelf,
+                                  hosted.max_book_pages() if hosted.enabled() else None)
+        except store.BadPdf as e:
+            raise HTTPException(400, str(e)) from e
 
 
 @app.post("/api/books/sample", response_model=Book, status_code=201)
-def sample() -> Book:
+def sample(request: Request, shelf: Shelf) -> Book:
     """Load the bundled, copyright-free sample lesson (once)."""
-    for b in store.list_books():
+    for b in store.list_books(shelf):
         if b.filename == SAMPLE.name:
             return b
+    hosted.rate("page", request)
+    ready = next(store.sample_dir().glob("*/meta.json"), None) if hosted.enabled() else None
+    if ready:
+        return store.copy_book(ready.parent, shelf)
     if not SAMPLE.exists():
         sys.path.insert(0, str(SAMPLE.parent))
         from make_sample import build  # type: ignore[import-not-found]
         build(SAMPLE)
-    return store.add_book(SAMPLE.read_bytes(), SAMPLE.name)
+    return store.add_book(SAMPLE.read_bytes(), SAMPLE.name, books=shelf)
 
 
 @app.get("/api/books/{book_id}", response_model=Book)
-def book(book_id: str) -> Book:
+def book(book_id: str, shelf: Shelf) -> Book:
     try:
-        return store.get_book(book_id)
+        return store.get_book(book_id, shelf)
     except store.NotFound as e:
         raise _404(e) from e
 
 
 @app.delete("/api/books/{book_id}", status_code=204)
-def delete(book_id: str) -> Response:
+def delete(book_id: str, shelf: Shelf) -> Response:
     try:
-        store.delete_book(book_id)
+        store.delete_book(book_id, shelf)
     except store.NotFound as e:
         raise _404(e) from e
     return Response(status_code=204)
 
 
 @app.get("/api/books/{book_id}/file")
-def pdf(book_id: str) -> FileResponse:
+def pdf(book_id: str, shelf: Shelf) -> FileResponse:
     try:
-        return FileResponse(store.pdf_path(book_id), media_type="application/pdf")
+        return FileResponse(store.pdf_path(book_id, shelf), media_type="application/pdf")
     except store.NotFound as e:
         raise _404(e) from e
 
 
 @app.get("/api/books/{book_id}/pages/{n}", response_model=PageScript)
-def page(book_id: str, n: int) -> PageScript:
+def page(book_id: str, n: int, request: Request, shelf: Shelf) -> PageScript:
+    hosted.rate("page", request)
     try:
-        return store.get_page(book_id, n)
+        with hosted.pages():
+            return store.get_page(book_id, n, shelf)
     except store.NotFound as e:
         raise _404(e) from e
 
@@ -114,12 +151,14 @@ atexit.register(tts.shutdown)
 @app.get("/api/tts/voices")
 def tts_voices() -> dict:
     """Whether Piper is available, and every offered voice with its install state."""
-    return tts.voice_list()
+    return tts.voice_list(installed_only=hosted.enabled())
 
 
 @app.post("/api/tts/voices/{voice_id}/install", status_code=202)
 def tts_install(voice_id: str) -> dict:
     """Start downloading a voice; poll GET /api/tts/voices for progress."""
+    if hosted.enabled():
+        raise HTTPException(403, "The demo's voices are already installed.")
     if voice_id not in tts.VOICES:
         raise HTTPException(404, f"Unknown voice: {voice_id}")
     status = tts.engine_status()
@@ -135,7 +174,10 @@ class SpeakRequest(BaseModel):
 
 def _speak(voice: str, text: str) -> Response:
     try:
-        s = tts.synthesize(voice, text)
+        s = tts.cached(voice, text)
+        if s is None:
+            with hosted.speech():
+                s = tts.synthesize(voice, text)
     except KeyError as e:
         raise HTTPException(404, f"Unknown voice: {voice}") from e
     except tts.BadRequest as e:
@@ -153,22 +195,25 @@ def _speak(voice: str, text: str) -> Response:
 @app.get("/api/tts")
 def tts_get(voice: str, text: str) -> Response:
     """WAV audio of `text` read by `voice`. Speed is applied by the browser."""
+    if hosted.enabled():  # the text would end up in the server's access log
+        raise HTTPException(405, "Use POST.")
     if len(text) > tts.MAX_TEXT * 4:
         raise HTTPException(400, "The text is too long.")
     return _speak(voice, text)
 
 
 @app.post("/api/tts")
-def tts_post(req: SpeakRequest) -> Response:
+def tts_post(req: SpeakRequest, request: Request, _: Shelf) -> Response:
+    hosted.rate("speech", request)
     return _speak(req.voice, req.text)
 
 
 # ---------------------------------------------------------------- MP3 export
 
-def _export_pages(book: Book, pages: range, opts: export.ExportOptions) -> tuple[list[list[tuple[str, str]]], int]:
+def _export_pages(book: Book, shelf: Path, pages: range, opts: export.ExportOptions) -> tuple[list[list[tuple[str, str]]], int]:
     out, skipped = [], 0
     for n in pages:
-        lines, s = export.page_lines(store.get_page(book.id, n), book, opts)
+        lines, s = export.page_lines(store.get_page(book.id, n, shelf), book, opts)
         out.append([(v, piece) for v, text in lines for piece in export.split_long(text, tts.MAX_TEXT)])
         skipped += s
     return out, skipped
@@ -194,9 +239,9 @@ def _synthesize_all(lines: list[tuple[str, str]]) -> list[tts.Synth]:
             raise HTTPException(502, f"Piper could not read a line: {e}") from e
 
 
-def _book_and_range(book_id: str, first: int, last: int) -> tuple[Book, range]:
+def _book_and_range(book_id: str, shelf: Path, first: int, last: int) -> tuple[Book, range]:
     try:
-        book = store.get_book(book_id)
+        book = store.get_book(book_id, shelf)
     except store.NotFound as e:
         raise _404(e) from e
     try:
@@ -206,16 +251,18 @@ def _book_and_range(book_id: str, first: int, last: int) -> tuple[Book, range]:
 
 
 @app.post("/api/books/{book_id}/export/prepare")
-def export_prepare(book_id: str, opts: export.PrepareOptions) -> dict:
+def export_prepare(book_id: str, opts: export.PrepareOptions, request: Request, shelf: Shelf) -> dict:
     """Synthesize one page of an export into the cache, so the client can show progress page by
     page; the export itself then only joins cached audio."""
-    book, _ = _book_and_range(book_id, opts.first_page, opts.last_page)
+    hosted.rate("export", request)
+    book, _ = _book_and_range(book_id, shelf, opts.first_page, opts.last_page)
     if not opts.first_page <= opts.page <= opts.last_page:
         raise HTTPException(400, "The page is outside the export range.")
     t0 = time.perf_counter()
-    pages, skipped = _export_pages(book, range(opts.page - 1, opts.page), opts)
-    _check_voices(pages)
-    done = _synthesize_all(pages[0])
+    with hosted.exports():
+        pages, skipped = _export_pages(book, shelf, range(opts.page - 1, opts.page), opts)
+        _check_voices(pages)
+        done = _synthesize_all(pages[0])
     return {
         "page": opts.page,
         "lines": len(done),
@@ -226,10 +273,16 @@ def export_prepare(book_id: str, opts: export.PrepareOptions) -> dict:
 
 
 @app.post("/api/books/{book_id}/export")
-def export_mp3(book_id: str, opts: export.ExportOptions) -> Response:
+def export_mp3(book_id: str, opts: export.ExportOptions, request: Request, shelf: Shelf) -> Response:
     """One MP3 of the pages first_page..last_page (1-based, inclusive), read like the player would."""
-    book, pages_range = _book_and_range(book_id, opts.first_page, opts.last_page)
-    pages, skipped = _export_pages(book, pages_range, opts)
+    hosted.rate("export", request)
+    with hosted.exports():
+        return _export_mp3(book_id, opts, shelf)
+
+
+def _export_mp3(book_id: str, opts: export.ExportOptions, shelf: Path) -> Response:
+    book, pages_range = _book_and_range(book_id, shelf, opts.first_page, opts.last_page)
+    pages, skipped = _export_pages(book, shelf, pages_range, opts)
     _check_voices(pages)
     if not any(pages):
         raise HTTPException(400, "Nothing to read on these pages in this reading mode.")

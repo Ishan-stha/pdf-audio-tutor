@@ -5,9 +5,12 @@ every line of every page. English explanations are read by an English voice and 
 voice, switching mid-sentence. Pronunciation guides like *(bohN-zhoohr)* are skipped, and each character in a
 dialogue gets their own male or female voice.
 
+**[Try the live demo](https://ishan57-pdf-audio-tutor.hf.space)** (no account needed): press *Try the sample lesson*, or
+upload a PDF of your own. It runs on a small free server, so it can take a minute to wake up.
+
 > Status: early development. Everything that is free is built: reader, player, dialogue voices, shadowing,
-> computer vision for scanned PDFs, offline neural voices with MP3 export, and an installable app. Next: a live
-> demo and an optional AI agent for unusual layouts.
+> computer vision for scanned PDFs, offline neural voices with MP3 export, an installable app and a live demo.
+> Next: an optional AI agent for unusual layouts.
 
 ## Why
 
@@ -143,10 +146,25 @@ For the best free voices on Windows, use Microsoft Edge, which has natural Frenc
 Tests: `cd backend && pytest`
 Inspect what the parser sees on a page: `python scripts/dump_page.py <file.pdf> <page>`
 
+## Running it as a public demo
+
+By default the app is for one person on one computer: whoever can reach the server sees the whole library. Set
+`PDF_AUDIO_HOSTED=1` before putting it on the internet. Then:
+
+- every browser gets its own private library, tied to a random secret it keeps and sends with each request;
+- PDFs, and audio made from them, are deleted after 3 hours without use (`PDF_AUDIO_KEEP_HOURS`);
+- uploads are limited to 50 MB, 1,000 pages and 5 PDFs per visitor, and 10 GB in total (`PDF_AUDIO_MAX_UPLOAD_MB`,
+  `PDF_AUDIO_MAX_BOOK_PAGES`, `PDF_AUDIO_MAX_BOOKS`, `PDF_AUDIO_MAX_DISK_MB`);
+- slow work (uploads, OCR, speech, export) is queued and rate-limited, so one visitor cannot block the rest;
+- neural voices are the default, and visitors cannot install others.
+
+[`deploy/huggingface/`](deploy/huggingface) has the Dockerfile and Space README for Hugging Face Spaces.
+
 ## Project layout
 
 ```
 backend/   FastAPI app, PDF parser, OCR + style CNN, tests, training script
+deploy/    files for a public demo on Hugging Face Spaces
 docs/      OCR benchmark, style-CNN report, neural voice list
 frontend/  React + TypeScript + Vite reader and player
 samples/   script that builds a copyright-free sample lesson PDF
@@ -159,7 +177,7 @@ samples/   script that builds a copyright-free sample lesson PDF
 3. ✅ Computer vision for scanned PDFs (docTR OCR + our own font-style CNN, free and local)
 4. ⏸ Optional AI agent for unusual layouts (bring your own API key)
 5. ✅ Neural voices (Piper, offline), audio cache, MP3 export
-6. ⏳ Live demo and demo video (installable PWA ✅, CI ✅)
+6. ⏳ Demo video (live demo ✅, installable PWA ✅, CI ✅)
 
 ## Copyright
 
@@ -168,4 +186,6 @@ machine (`backend/data/`, ignored by git). The demo uses an original sample less
 
 ## License
 
-MIT
+The code in this repository is MIT. It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is AGPL-3.0 (or
+commercial): if you run the app for others over a network, or distribute it together with PyMuPDF, you must offer them
+the source code of what you run. Piper, if you install it, is GPL-3.0 and runs as a separate program.

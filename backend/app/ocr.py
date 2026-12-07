@@ -22,7 +22,11 @@ from functools import lru_cache
 import numpy as np
 import pymupdf
 
+from .pdflock import PDF
+
 DPI = 200
+MAX_PIXELS = 20_000_000  # a huge page is rendered coarser, not at gigabytes (A4 at 200 DPI is 3.9 million)
+MAX_IMAGES = 8  # pictures read on one page
 MIN_WORD_CONF = 0.3
 STYLE_MIN_CONF = 0.7  # below this the style CNN's guess for a word is overridden by its neighbours
 
@@ -41,8 +45,13 @@ Block = list[Line]
 _lock = threading.Lock()
 
 
+def _dpi(area: pymupdf.Rect) -> int:
+    pixels = area.width * area.height * (DPI / 72) ** 2
+    return DPI if pixels <= MAX_PIXELS else max(1, int(DPI * (MAX_PIXELS / pixels) ** 0.5))
+
+
 def _render(page: pymupdf.Page, clip: pymupdf.Rect | None = None) -> np.ndarray:
-    pix = page.get_pixmap(dpi=DPI, clip=clip, colorspace=pymupdf.csRGB, alpha=False)
+    pix = page.get_pixmap(dpi=_dpi(clip or page.rect), clip=clip, colorspace=pymupdf.csRGB, alpha=False)
     return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3).copy()
 
 
@@ -137,10 +146,11 @@ def read_page(page: pymupdf.Page, clip: pymupdf.Rect | None = None) -> list[Bloc
         return []
     area = clip or page.rect
     image = _render(page, clip)
-    with _lock:  # the models are not re-entrant
-        blocks = eng.read(image, area)
-    blocks = [[[w for w in ln if w.conf >= MIN_WORD_CONF] for ln in b] for b in blocks]
-    _add_styles(blocks, image, area)
+    with PDF.released():  # the models do not need PyMuPDF, so let other pages be parsed meanwhile
+        with _lock:  # the models are not re-entrant
+            blocks = eng.read(image, area)
+        blocks = [[[w for w in ln if w.conf >= MIN_WORD_CONF] for ln in b] for b in blocks]
+        _add_styles(blocks, image, area)
     return blocks
 
 
@@ -159,7 +169,7 @@ def _add_styles(blocks: list[Block], image: np.ndarray, area: pymupdf.Rect) -> N
     words = [w for b in blocks for ln in b for w in ln]
     if not words:
         return
-    k = DPI / 72
+    k = _dpi(area) / 72
     boxes = [(round((w.bbox[0] - area.x0) * k), round((w.bbox[1] - area.y0) * k),
               round((w.bbox[2] - area.x0) * k), round((w.bbox[3] - area.y0) * k)) for w in words]
     for w, (bold, italic, conf) in zip(words, style_cnn.classify_words(image, boxes)):
@@ -199,4 +209,6 @@ def text_images(page: pymupdf.Page, min_share: float = 0.15) -> list[pymupdf.Rec
         if r.is_empty or r.width * r.height < page_area * min_share:
             continue
         out.append(r)
+        if len(out) == MAX_IMAGES:
+            break
     return out

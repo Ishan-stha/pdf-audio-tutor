@@ -132,8 +132,33 @@ export type NeuralOptions = {
  */
 type Loaded = { url: string; el: HTMLAudioElement };
 
+/**
+ * iPhones and iPads let an <audio> element start by itself only after it has been played
+ * during a tap. Every line has its own element, so there the first tap starts a set of
+ * silent ones, and lines reuse them.
+ */
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IOS_ELEMENTS = 14;
+const SILENCE = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
+const spare: HTMLAudioElement[] = [];
+
+export function unlockAudioOnFirstTap(): void {
+  if (!IOS) return;
+  document.addEventListener(
+    'click',
+    () => {
+      for (let i = 0; i < IOS_ELEMENTS; i++) {
+        const el = new Audio(SILENCE);
+        el.play().catch(() => undefined);
+        spare.push(el);
+      }
+    },
+    { capture: true, once: true },
+  );
+}
+
 /** How many lines of audio to keep in memory (about 100-400 kB each). */
-const MAX_LOADED = 40;
+const MAX_LOADED = IOS ? 8 : 40;
 
 export class NeuralSpeech implements SpeechBackend<NeuralOptions> {
   private token = 0;
@@ -161,6 +186,7 @@ export class NeuralSpeech implements SpeechBackend<NeuralOptions> {
     l.el.removeAttribute('src');
     l.el.load();
     URL.revokeObjectURL(l.url);
+    if (IOS) spare.push(l.el);
   }
 
   private setCurrent(l: Loaded | null): void {
@@ -176,7 +202,7 @@ export class NeuralSpeech implements SpeechBackend<NeuralOptions> {
     if (hit) return hit;
     const p = fetchTtsAudio(voiceId, text).then((blob) => {
       const url = URL.createObjectURL(blob);
-      const el = new Audio();
+      const el = spare.pop() ?? new Audio();
       el.preload = 'auto';
       el.src = url;
       el.load();

@@ -25,7 +25,7 @@ import { NeuralSpeech, WebSpeechBackend, type SpeakError } from './speech';
 import { isShadowLine, shadowStep, type ShadowTimes } from './shadow';
 import { effectiveGender, useSpeakers } from './speakers';
 import { loadPosition, savePosition } from './storage';
-import { pushNotice, SPEEDS, usePlayer, type VoiceSettings } from './store';
+import { pushNotice, SPEEDS, usePageScripts, usePlayer, type VoiceSettings } from './store';
 import { bestVoice, findVoice, langTag, languageName, SpeakerVoiceMap, voicesFor, type VoicePick } from './voices';
 
 const get = usePlayer.getState;
@@ -208,12 +208,24 @@ function fetchScript(book: Book, page: number): Promise<PageScript> {
   if (!p) {
     p = getPageScript(book.id, page);
     scriptCache.set(page, p);
-    // Failed loads are not cached, so a retry can succeed.
-    p.catch(() => {
-      if (scriptCache.get(page) === p) scriptCache.delete(page);
-    });
+    p.then(
+      (script) => {
+        // Publish it for the page view and the script panel, unless the book was closed meanwhile.
+        if (scriptCache.get(page) !== p || get().book?.id !== book.id) return;
+        usePageScripts.setState((s) => ({ byPage: { ...s.byPage, [page]: script } }));
+      },
+      () => {
+        // Failed loads are not cached, so a retry can succeed.
+        if (scriptCache.get(page) === p) scriptCache.delete(page);
+      },
+    );
   }
   return p;
+}
+
+function clearScripts(): void {
+  scriptCache.clear();
+  usePageScripts.setState({ byPage: {} });
 }
 
 function prefetch(page: number): void {
@@ -494,19 +506,30 @@ async function loadPage(page: number, opts: LoadOptions = {}): Promise<void> {
 export async function openBook(book: Book): Promise<void> {
   silence();
   if (get().book?.id !== book.id) {
-    scriptCache.clear();
+    clearScripts();
     speakerVoices.clear();
   }
   const saved = loadPosition(book.id);
   const page = saved ? Math.min(saved.page, Math.max(0, book.pages - 1)) : 0;
-  set({ book, page, script: null, queue: [], currentId: saved?.segmentId ?? null, playing: false, scriptStatus: 'idle' });
+  set({
+    book,
+    page,
+    viewPage: page,
+    follow: true,
+    jump: null,
+    script: null,
+    queue: [],
+    currentId: saved?.segmentId ?? null,
+    playing: false,
+    scriptStatus: 'idle',
+  });
   await loadPage(page, { segmentId: saved?.segmentId ?? null });
 }
 
 export function closeBook(): void {
   silence();
   pageLoadId++;
-  scriptCache.clear();
+  clearScripts();
   speakerVoices.clear();
   set({ book: null, script: null, queue: [], currentId: null, playing: false, scriptStatus: 'idle', scriptError: null });
 }
@@ -521,7 +544,8 @@ export async function play(): Promise<void> {
     noSpeechNotice();
     return;
   }
-  set({ playing: true });
+  // Pressing play brings the line being read back into view.
+  set({ playing: true, follow: true });
   if (state.scriptStatus === 'error' || state.scriptStatus === 'idle') {
     await loadPage(state.page, { segmentId: state.currentId });
     return;
@@ -560,16 +584,84 @@ export function playFrom(segmentId: string): void {
     return;
   }
   if (!canSpeak()) {
-    set({ currentId: seg.id });
+    set({ currentId: seg.id, follow: true });
     persistPosition();
     noSpeechNotice();
     return;
   }
   neuralFallback = false;
-  set({ currentId: seg.id, playing: true });
+  set({ currentId: seg.id, playing: true, follow: true });
   void initVoices().then(() => {
     if (get().playing && get().currentId === seg.id) speakCurrent(30);
   });
+}
+
+/**
+ * Start reading from a segment on any page (a line clicked in the page view or the script
+ * panel while another page is being read). Loads that page first when needed.
+ */
+export function playFromPage(pageIndex: number, segmentId: string): void {
+  const { book, page, script } = get();
+  if (!book) return;
+  if (pageIndex === page && script?.page === page) {
+    playFrom(segmentId);
+    return;
+  }
+  if (!canSpeak()) {
+    set({ follow: true, viewPage: pageIndex });
+    void loadPage(pageIndex, { segmentId, direction: 1 });
+    noSpeechNotice();
+    return;
+  }
+  neuralFallback = false;
+  silence();
+  set({ playing: true, follow: true, viewPage: pageIndex });
+  void initVoices().then(() => {
+    if (get().playing) void loadPage(pageIndex, { segmentId, direction: 1 });
+  });
+}
+
+// ---------------------------------------------------------------- page view
+
+/**
+ * The page view settled after scrolling: `viewPage` fills most of the screen.
+ * - Any scroll just records the page.
+ * - The user scrolling while paused makes that page the current page, so play starts there
+ *   (without moving the view back to its first line).
+ * - The user scrolling while playing never interrupts reading: the view stops following
+ *   the line being read when it goes off screen (`lineVisible`), and follows again when
+ *   the user scrolls back to it.
+ */
+export function viewSettled(viewPage: number, byUser: boolean, lineVisible: boolean): void {
+  const { book, page, playing, follow } = get();
+  if (!book || viewPage < 0 || viewPage >= book.pages) return;
+  if (viewPage !== get().viewPage) set({ viewPage });
+  if (!byUser) return;
+  if (playing) {
+    if (follow !== lineVisible) set({ follow: lineVisible });
+    return;
+  }
+  if (viewPage !== page) {
+    set({ follow: false });
+    void loadPage(viewPage, { at: 'start', direction: 1 });
+  }
+}
+
+/** "Back to current line": scroll the view back to the line being read. */
+export function followReading(): void {
+  set({ follow: true });
+}
+
+/** A page's script, from the cache or the server (does not change what is being read). */
+export function loadScript(pageIndex: number): Promise<PageScript> {
+  const { book } = get();
+  if (!book) return Promise.reject(new Error('No book is open.'));
+  return fetchScript(book, pageIndex);
+}
+
+/** The segments of a page that the current reading mode reads, in order. */
+export function queueFor(script: PageScript): Segment[] {
+  return buildQueue(script.segments, queueOptions());
 }
 
 export function nextSegment(): void {
@@ -578,7 +670,7 @@ export function nextSegment(): void {
   const idx = queue.findIndex((s) => s.id === currentId);
   const next = queue[idx + 1];
   if (next) {
-    set({ currentId: next.id });
+    set({ currentId: next.id, follow: true });
     if (playing) speakCurrent(30);
     else persistPosition();
     return;
@@ -592,19 +684,24 @@ export function prevSegment(): void {
   const idx = queue.findIndex((s) => s.id === currentId);
   const prev = idx > 0 ? queue[idx - 1] : undefined;
   if (prev) {
-    set({ currentId: prev.id });
+    set({ currentId: prev.id, follow: true });
     if (playing) speakCurrent(30);
     else persistPosition();
     return;
   }
-  if (page > 0) void loadPage(page - 1, { at: 'end', direction: -1 });
+  if (page > 0) {
+    set({ follow: true, viewPage: page - 1 });
+    void loadPage(page - 1, { at: 'end', direction: -1 });
+  }
 }
 
-/** Jump to a page (0-based). Keeps playing if it was playing. */
+/** Jump to a page (0-based) and scroll the view to it. Keeps playing if it was playing. */
 export function goToPage(page: number): void {
   const { book } = get();
   if (!book) return;
-  void loadPage(page, { at: 'start', direction: 1 });
+  const target = Math.min(Math.max(0, Math.floor(page)), Math.max(0, book.pages - 1));
+  set({ follow: true, viewPage: target, jump: { page: target, seq: (get().jump?.seq ?? 0) + 1 } });
+  void loadPage(target, { at: 'start', direction: 1 });
 }
 
 export function nextPage(): void {

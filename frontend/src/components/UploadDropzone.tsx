@@ -1,11 +1,10 @@
 import { useId, useRef, useState, type DragEvent } from 'react';
 import { errorMessage, uploadBook } from '../api';
+import { useServer } from '../server';
 import type { Book } from '../types';
 import { AlertIcon, Spinner, UploadIcon } from './Icons';
 
 type Props = { onUploaded: (book: Book) => void; disabled?: boolean };
-
-const MAX_MB = 200;
 
 function isPdf(file: File): boolean {
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -13,6 +12,7 @@ function isPdf(file: File): boolean {
 
 /** Drag-and-drop or file-picker PDF upload with progress and errors. */
 export function UploadDropzone({ onUploaded, disabled }: Props) {
+  const maxMb = useServer((s) => s.max_upload_mb);
   const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const [dragging, setDragging] = useState(false);
@@ -27,8 +27,8 @@ export function UploadDropzone({ onUploaded, disabled }: Props) {
       setError(`"${file.name}" is not a PDF. Please choose a .pdf file.`);
       return;
     }
-    if (file.size > MAX_MB * 1024 * 1024) {
-      setError(`That file is larger than ${MAX_MB} MB.`);
+    if (file.size > maxMb * 1024 * 1024) {
+      setError(`That file is larger than ${maxMb} MB.`);
       return;
     }
     setBusy(file.name);
@@ -111,7 +111,7 @@ export function UploadDropzone({ onUploaded, disabled }: Props) {
             <span className="text-base font-semibold">
               Drop a PDF here, or <span className="text-metro underline underline-offset-2 dark:text-metro-light">choose a file</span>
             </span>
-            <span className="text-sm text-stone-500 dark:text-stone-400">A language textbook or lesson, up to {MAX_MB} MB</span>
+            <span className="text-sm text-stone-500 dark:text-stone-400">A language textbook or lesson, up to {maxMb} MB</span>
           </>
         )}
       </label>

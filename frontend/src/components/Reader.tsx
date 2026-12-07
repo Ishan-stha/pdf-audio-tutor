@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { bookFileUrl, errorMessage, getBook } from '../api';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { usePdfDocument } from '../hooks/usePdfDocument';
-import { closeBook, openBook, playFrom, reloadPage } from '../player/engine';
+import { closeBook, followReading, loadScript, openBook, playFrom, playFromPage, queueFor } from '../player/engine';
 import { loadSpeakerOverrides } from '../player/speakers';
 import { readJson, writeJson } from '../player/storage';
-import { usePlayer } from '../player/store';
+import { usePageScripts, usePlayer } from '../player/store';
 import type { Book } from '../types';
 import { AppHeader } from './AppHeader';
-import { AlertIcon, BackIcon, CloseIcon, PanelIcon, Spinner } from './Icons';
-import { PdfPage } from './PdfPage';
+import { AlertIcon, ArrowDownIcon, ArrowUpIcon, BackIcon, CloseIcon, PanelIcon, Spinner } from './Icons';
+import { PdfScroller } from './PdfScroller';
 import { PlayerBar } from './PlayerBar';
 import { ScriptPanel } from './ScriptPanel';
 import { SettingsDialog } from './SettingsDialog';
@@ -29,6 +29,32 @@ function Banner({ tone, children }: { tone: 'warn' | 'info'; children: ReactNode
       <div className="flex-1">{children}</div>
     </div>
   );
+}
+
+/**
+ * On phones the script panel docks at the bottom of the screen, over the pages: publish its
+ * height as --panel-cover so scrolling and the "Back to current line" button keep clear of it.
+ */
+function usePanelCover(ref: RefObject<HTMLElement | null>, docked: boolean) {
+  useEffect(() => {
+    const root = document.documentElement;
+    const el = ref.current;
+    if (!docked || !el) {
+      root.style.removeProperty('--panel-cover');
+      return;
+    }
+    const wide = window.matchMedia('(min-width: 64rem)'); // lg: the panel sits beside the pages
+    const update = () => root.style.setProperty('--panel-cover', wide.matches ? '0px' : `${el.offsetHeight + 8}px`);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    wide.addEventListener('change', update);
+    return () => {
+      ro.disconnect();
+      wide.removeEventListener('change', update);
+      root.style.removeProperty('--panel-cover');
+    };
+  }, [ref, docked]);
 }
 
 export function Reader({ bookId, onBack }: Props) {
@@ -65,13 +91,43 @@ export function Reader({ bookId, onBack }: Props) {
   const page = usePlayer((s) => s.page);
   const script = usePlayer((s) => s.script);
   const status = usePlayer((s) => s.scriptStatus);
-  const scriptError = usePlayer((s) => s.scriptError);
   const currentId = usePlayer((s) => s.currentId);
   const queue = usePlayer((s) => s.queue);
   const readPhonetics = usePlayer((s) => s.readPhonetics);
+  const mode = usePlayer((s) => s.mode);
   const ttsAvailable = usePlayer((s) => s.ttsAvailable);
+  const playing = usePlayer((s) => s.playing);
+  const follow = usePlayer((s) => s.follow);
+  const viewPage = usePlayer((s) => s.viewPage);
   const playableIds = useMemo(() => new Set(queue.map((s) => s.id)), [queue]);
   const onSelect = useCallback((id: string) => playFrom(id), []);
+
+  const asideRef = useRef<HTMLElement>(null);
+  usePanelCover(asideRef, panelOpen && book !== null);
+
+  // The script panel shows the page on screen: the page being read while the view follows
+  // the reading, otherwise the page the user scrolled to.
+  const panelPage = follow ? page : viewPage;
+  const showingReading = panelPage === page;
+  const otherScript = usePageScripts((s) => (showingReading ? null : (s.byPage[panelPage] ?? null)));
+  const [otherError, setOtherError] = useState<{ page: number; message: string } | null>(null);
+  useEffect(() => {
+    if (!book || showingReading || otherScript) return;
+    let cancelled = false;
+    setOtherError(null);
+    loadScript(panelPage).catch((err: unknown) => {
+      if (!cancelled) setOtherError({ page: panelPage, message: errorMessage(err) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [book, showingReading, otherScript, panelPage]);
+  const otherPlayable = useMemo(
+    () => new Set(otherScript ? queueFor(otherScript).map((s) => s.id) : []),
+    // mode and readPhonetics are deps because they change what queueFor() returns.
+    [otherScript, mode, readPhonetics],
+  );
+  const onSelectOther = useCallback((id: string) => playFromPage(panelPage, id), [panelPage]);
 
   const header = (
     <AppHeader
@@ -132,31 +188,11 @@ export function Reader({ bookId, onBack }: Props) {
     <>
       {header}
       <main className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-2 pt-3 pb-[calc(var(--player-h,6rem)+1.5rem)] sm:px-4 sm:pt-4 lg:flex-row lg:items-start">
-        <section className="min-w-0 flex-1" aria-label={`Page ${page + 1} of ${book.pages}`}>
+        <section className="min-w-0 flex-1" aria-label={`${book.title}, ${book.pages} ${book.pages === 1 ? 'page' : 'pages'}`}>
           {!ttsAvailable && (
             <Banner tone="warn">
               This browser cannot speak text aloud. You can still browse the pages; for audio, use Microsoft Edge or
               Google Chrome.
-            </Banner>
-          )}
-          {scriptForPage?.needs_ocr && (
-            <Banner tone="info">
-              <strong>Scanned page.</strong> Page {page + 1} is an image without a text layer, and OCR found no text
-              on it (or OCR is not installed). Playback skips to the next page.
-            </Banner>
-          )}
-          {scriptForPage?.source === 'ocr' && (
-            <Banner tone="info">
-              <strong>Read with OCR.</strong> Page {page + 1} is a scanned image, so its text was recognised by computer
-              vision. A few words may be misread, and French phrases are detected without bold or italic hints.
-            </Banner>
-          )}
-          {status === 'error' && (
-            <Banner tone="warn">
-              <p>Could not load the text of page {page + 1}: {scriptError}</p>
-              <button type="button" className="btn btn-secondary mt-2" onClick={reloadPage}>
-                Try again
-              </button>
             </Banner>
           )}
           {pdf.error ? (
@@ -167,44 +203,64 @@ export function Reader({ bookId, onBack }: Props) {
               </button>
             </Banner>
           ) : pdf.doc ? (
-            <PdfPage
-              doc={pdf.doc}
-              pageIndex={page}
-              script={scriptForPage}
-              currentId={currentId}
-              playableIds={playableIds}
-              onSelect={onSelect}
-            />
+            <PdfScroller key={book.id} doc={pdf.doc} pages={book.pages} />
           ) : (
             <div className="flex h-[60vh] items-center justify-center gap-2 rounded-sm bg-white text-stone-500 shadow-sm dark:bg-night-2">
               <Spinner /> Loading PDF…
+            </div>
+          )}
+          {playing && !follow && (
+            // Reading goes on while the user looks at another part of the book.
+            <div className="pointer-events-none sticky bottom-[calc(var(--player-h,6rem)+var(--panel-cover,0px)+1rem)] z-20 flex h-0 justify-center">
+              <button
+                type="button"
+                onClick={followReading}
+                className="pointer-events-auto inline-flex min-h-11 -translate-y-full items-center gap-2 rounded-full bg-metro px-4 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-metro-dark dark:bg-metro-light dark:text-night dark:hover:bg-white"
+              >
+                {page < viewPage ? <ArrowUpIcon size={18} /> : <ArrowDownIcon size={18} />}
+                Back to current line · page {page + 1}
+              </button>
             </div>
           )}
         </section>
 
         {panelOpen && (
           <aside
+            ref={asideRef}
             id="script-panel"
             aria-label="Page script"
-            className="flex h-[55vh] min-h-72 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-sm lg:sticky lg:top-[calc(var(--header-h)+1rem)] lg:h-[calc(100dvh-var(--header-h)-var(--player-h,6rem)-2rem)] lg:w-96 lg:shrink-0 dark:border-night-3 dark:bg-night-2"
+            className="sticky bottom-[calc(var(--player-h,6rem)+0.5rem)] z-20 flex h-[42dvh] min-h-56 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-lg lg:top-[calc(var(--header-h)+1rem)] lg:bottom-auto lg:z-auto lg:h-[calc(100dvh-var(--header-h)-var(--player-h,6rem)-2rem)] lg:w-96 lg:shrink-0 lg:shadow-sm dark:border-night-3 dark:bg-night-2"
           >
             <div className="flex items-center justify-between border-b border-line py-1 pr-1 pl-4 dark:border-night-3">
               <h2 className="text-lg font-bold text-metro dark:text-metro-light">
-                Script <span className="font-sans text-sm font-normal text-stone-500 dark:text-stone-400">· page {page + 1}</span>
+                Script <span className="font-sans text-sm font-normal text-stone-500 dark:text-stone-400">· page {panelPage + 1}</span>
               </h2>
               <button type="button" className="icon-btn" onClick={() => setPanelOpen(false)} aria-label="Hide script panel">
                 <CloseIcon size={20} />
               </button>
             </div>
             <div className="min-h-0 flex-1">
-              <ScriptPanel
-                script={scriptForPage}
-                loading={status === 'loading'}
-                currentId={currentId}
-                playableIds={playableIds}
-                readPhonetics={readPhonetics}
-                onSelect={onSelect}
-              />
+              {showingReading ? (
+                <ScriptPanel
+                  key={panelPage}
+                  script={scriptForPage}
+                  loading={status === 'loading'}
+                  currentId={currentId}
+                  playableIds={playableIds}
+                  readPhonetics={readPhonetics}
+                  onSelect={onSelect}
+                />
+              ) : (
+                <ScriptPanel
+                  key={panelPage}
+                  script={otherScript}
+                  loading={!otherScript && otherError?.page !== panelPage}
+                  currentId={null}
+                  playableIds={otherPlayable}
+                  readPhonetics={readPhonetics}
+                  onSelect={onSelectOther}
+                />
+              )}
             </div>
           </aside>
         )}

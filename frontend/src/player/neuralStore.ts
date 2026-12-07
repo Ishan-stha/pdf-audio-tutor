@@ -63,6 +63,11 @@ export function setNeuralLangPrefs(lang: string, prefs: NeuralLangPrefs): void {
   useNeural.setState((s) => ({ settings: { ...s.settings, voices: { ...s.settings.voices, [lang]: prefs } } }));
 }
 
+/** Use neural voices unless the user has already chosen. */
+export function preferNeuralVoices(): void {
+  if (readJson<{ engine?: unknown } | null>('neural', null)?.engine === undefined) setNeuralSettings({ engine: 'neural' });
+}
+
 /** Neural voices are chosen and the server can speak with them. */
 export function neuralEnabled(): boolean {
   const { settings, catalog } = useNeural.getState();

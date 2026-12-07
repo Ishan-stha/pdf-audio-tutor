@@ -5,12 +5,10 @@ import { useNeural } from '../player/neuralStore';
 import { useSpeakers } from '../player/speakers';
 import { usePlayer } from '../player/store';
 import { languageName } from '../player/voices';
+import { useServer } from '../server';
 import type { ReadingMode } from '../types';
 import { Spinner } from './Icons';
 import { Modal } from './Modal';
-
-/** The server's default cap (PDF_AUDIO_EXPORT_MAX_PAGES); it checks again and explains if lower. */
-const MAX_PAGES = 30;
 
 type Phase =
   | { kind: 'form' }
@@ -38,6 +36,7 @@ function download(blob: Blob, filename: string): void {
 /** Ask for a page range and reading mode, synthesize page by page with progress, then download one MP3. */
 export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const book = usePlayer((s) => s.book);
+  const maxPages = useServer((s) => s.export_max_pages);
   const [first, setFirst] = useState('');
   const [last, setLast] = useState('');
   const [mode, setMode] = useState<ReadingMode>('all');
@@ -59,7 +58,7 @@ export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => 
   }, [open]);
 
   if (!book) return null;
-  const range = parsePageRange(first, last, book.pages, MAX_PAGES);
+  const range = parsePageRange(first, last, book.pages, maxPages);
   const working = phase.kind === 'working';
 
   const close = () => {
@@ -121,7 +120,7 @@ export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => 
       <div className="flex flex-col gap-4 text-sm">
         <p>
           Save pages as one MP3, read with your neural voices the way the player reads them. Short pauses separate
-          lines, longer ones separate pages. Up to {MAX_PAGES} pages at a time.
+          lines, longer ones separate pages. Up to {maxPages} pages at a time.
         </p>
         <fieldset className="flex flex-wrap items-end gap-3" disabled={working}>
           <div className="flex flex-col gap-1">

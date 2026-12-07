@@ -59,3 +59,17 @@ def test_scanned_page_gets_styles_from_the_style_cnn(sample_doc):
     words = [s for s in script.segments if s.text == "le voisin"]
     assert words and words[0].speaker is None
     assert any(s.style == "italic" and s.lang == "en" for s in script.segments)
+
+
+def test_scanned_page_saved_without_ocr_is_read_again(tmp_store, sample_pdf):
+    """A page saved as "scanned, no text" while OCR was unavailable is read with OCR once it is."""
+    import json
+
+    from app import store
+
+    book = store.add_book(sample_pdf.read_bytes(), "sample.pdf")
+    stale = {"script": {"page": 2, "width": 612, "height": 792, "source": "none", "needs_ocr": True, "segments": []},
+             "carry": {"speaker": None, "genders": {}}}
+    (store.BOOKS / book.id / "pages" / "2.json").write_text(json.dumps(stale), "utf-8")
+    script = store.get_page(book.id, 2)
+    assert script.source == "ocr" and not script.needs_ocr and script.segments

@@ -48,6 +48,16 @@ export type PlayerState = Prefs & {
   notices: Notice[];
   /** true during a shadowing pause: the learner's turn to repeat the line */
   shadowTurn: boolean;
+  /** 0-based page that fills most of the screen in the scrolling page view */
+  viewPage: number;
+  /**
+   * true while the view keeps the line being read on screen. Set false when the user
+   * scrolls away from it (or scrolls to another page while paused); play, line and page
+   * navigation and "Back to current line" set it true again.
+   */
+  follow: boolean;
+  /** The last page jump (page buttons, page number, PageUp/PageDown): the view puts that page's top at the top. */
+  jump: { page: number; seq: number } | null;
 };
 
 const DEFAULT_PREFS: Prefs = { speed: 1, repeat: false, mode: 'all', readPhonetics: false, shadow: 0 };
@@ -87,7 +97,16 @@ export const usePlayer = create<PlayerState>()(() => ({
   voiceSettings: loadVoiceSettings(),
   notices: [],
   shadowTurn: false,
+  viewPage: 0,
+  follow: true,
+  jump: null,
 }));
+
+/**
+ * Scripts of the open book's pages that have finished loading, by 0-based page. Lets the
+ * page view and the script panel show pages other than the one being read.
+ */
+export const usePageScripts = create<{ byPage: Record<number, PageScript> }>()(() => ({ byPage: {} }));
 
 // Persist preferences and voice settings whenever they change.
 usePlayer.subscribe((state, prev) => {
