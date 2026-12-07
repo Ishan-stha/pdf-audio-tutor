@@ -1,10 +1,24 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { getServerConfig } from './api';
 import { initVoices } from './player/engine';
+import { preferNeuralVoices } from './player/neuralStore';
+import { unlockAudioOnFirstTap } from './player/speech';
+import { useServer } from './server';
 import './index.css';
 
 void initVoices();
+unlockAudioOnFirstTap();
+
+getServerConfig().then(
+  (config) => {
+    useServer.setState(config);
+    // A public demo has its voices ready, and phone browsers often have no French voice of their own.
+    if (config.hosted) preferNeuralVoices();
+  },
+  () => undefined, // the first real request reports the problem
+);
 
 // Some browsers keep speaking after the tab navigates away or reloads.
 window.addEventListener('pagehide', () => {

@@ -1,4 +1,5 @@
 import { filenameFromDisposition, type InstallInfo, type NeuralLangPrefs, type TtsCatalog } from './player/neural';
+import { SESSION_HEADERS, type ServerConfig } from './server';
 import type { Book, Gender, PageScript, ReadingMode } from './types';
 
 const BASE = '/api';
@@ -42,13 +43,18 @@ function messageFromBody(body: string, status: number): string {
   return describeStatus(status);
 }
 
-const NETWORK_MESSAGE =
-  'Cannot reach the server. Make sure the backend is running on port 8000, then try again.';
+const NETWORK_MESSAGE = ['localhost', '127.0.0.1'].includes(window.location.hostname)
+  ? 'Cannot reach the server. Make sure the backend is running on port 8000, then try again.'
+  : 'Cannot reach the server. Check your connection, or wait a minute if the demo is restarting, then try again.';
+
+function withSession(init?: RequestInit): RequestInit {
+  return { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...SESSION_HEADERS } };
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(BASE + path, init);
+    res = await fetch(BASE + path, withSession(init));
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new ApiError(NETWORK_MESSAGE, 0);
@@ -61,6 +67,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+export function getServerConfig(): Promise<ServerConfig> {
+  return request<ServerConfig>('/config');
 }
 
 export function listBooks(): Promise<Book[]> {
@@ -95,6 +105,7 @@ export function uploadBook(file: File, onProgress?: (fraction: number | null) =>
   return new Promise<Book>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${BASE}/books`);
+    for (const [k, v] of Object.entries(SESSION_HEADERS)) xhr.setRequestHeader(k, v);
     xhr.responseType = 'text';
     xhr.upload.onprogress = (e) => {
       onProgress?.(e.lengthComputable ? e.loaded / e.total : null);
@@ -144,7 +155,7 @@ export function installTtsVoice(id: string): Promise<InstallInfo> {
 async function fetchOk(path: string, init: RequestInit): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(BASE + path, init);
+    res = await fetch(BASE + path, withSession(init));
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new ApiError(NETWORK_MESSAGE, 0);

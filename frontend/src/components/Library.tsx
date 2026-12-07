@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { deleteBook, errorMessage, listBooks, loadSampleBook } from '../api';
 import { forgetPosition } from '../player/storage';
+import { useServer } from '../server';
 import type { Book } from '../types';
 import { BookCard } from './BookCard';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -8,6 +9,38 @@ import { AlertIcon, SpeakerIcon, Spinner } from './Icons';
 import { UploadDropzone } from './UploadDropzone';
 
 type Props = { onOpen: (bookId: string) => void };
+
+/** Public demo only: what happens to an uploaded PDF. */
+function UploadPrivacy() {
+  const { hosted, keep_hours: hours } = useServer();
+  if (!hosted) return null;
+  return (
+    <p className="mt-3 text-sm text-stone-600 dark:text-stone-300">
+      Your PDF is sent to the demo server to be read. Only this browser can open it, and it is deleted after {hours} hours
+      without use. Please upload only PDFs you are allowed to use, and nothing confidential.
+    </p>
+  );
+}
+
+/** Public demo only: source code and credits. */
+function DemoFooter() {
+  const { hosted, source_url: url } = useServer();
+  if (!hosted) return null;
+  const link = 'text-metro underline underline-offset-2 dark:text-metro-light';
+  return (
+    <footer className="mt-12 border-t border-line pt-4 text-sm text-stone-600 dark:border-night-3 dark:text-stone-300">
+      Free and open source:{' '}
+      <a className={link} href={url} target="_blank" rel="noreferrer">
+        source code
+      </a>
+      . Run it on your own computer for longer books and no limits. Reads PDFs with PyMuPDF (AGPL) and speaks with Piper;{' '}
+      <a className={link} href={`${url}/blob/main/docs/voices.md`} target="_blank" rel="noreferrer">
+        voice credits and licences
+      </a>
+      .
+    </footer>
+  );
+}
 
 export function Library({ onOpen }: Props) {
   const [books, setBooks] = useState<Book[] | null>(null);
@@ -86,6 +119,7 @@ export function Library({ onOpen }: Props) {
 
       <section aria-label="Upload a PDF" className="mb-10">
         <UploadDropzone onUploaded={(book) => onOpen(book.id)} />
+        <UploadPrivacy />
       </section>
 
       <section aria-labelledby="library-title">
@@ -134,6 +168,8 @@ export function Library({ onOpen }: Props) {
           </ul>
         )}
       </section>
+
+      <DemoFooter />
 
       <ConfirmDialog
         open={toDelete !== null}

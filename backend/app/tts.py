@@ -7,6 +7,7 @@ alive, so the voice model is loaded once (about 3 s) and each line after that co
 
 data/tts/voices/<model>.onnx(.json)   voice models, downloaded on first use from Hugging Face
 data/tts/cache/<ab>/<key>.wav         synthesized audio, keyed by engine version + voice + text
+data/tts/pinned/<ab>/<key>.wav        audio that is never deleted (a public demo's sample lesson, see warm.py)
 data/tts/tmp/<voice>/                 Piper's output folder (files are read and deleted at once)
 
 Audio is WAV (16-bit mono PCM, 16-22 kHz): the server runs on the same machine as the browser, so
@@ -285,6 +286,17 @@ class AudioCache:
                 self._size = self._scan_size()
             return self._size
 
+    def expire(self, before: float) -> None:
+        """Delete audio not used since `before` (a time.time() value)."""
+        with self._lock:
+            for f in self._files():
+                try:
+                    if f.stat().st_mtime < before:
+                        f.unlink()
+                except OSError:
+                    pass
+            self._size = None
+
     def _evict(self) -> None:
         target = int(self.max_bytes * 0.9)
         entries = []
@@ -315,6 +327,22 @@ def audio_cache() -> AudioCache:
     if key not in _caches:
         _caches[key] = AudioCache(*key)
     return _caches[key]
+
+
+def pin_cache() -> None:
+    """Keep everything synthesized so far for good."""
+    for f in (ROOT / "cache").glob("*/*.wav"):
+        to = ROOT / "pinned" / f.parent.name / f.name
+        to.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(f, to)
+    _caches.clear()
+
+
+def _find_audio(key: str) -> bytes | None:
+    try:
+        return (ROOT / "pinned" / key[:2] / f"{key}.wav").read_bytes()
+    except OSError:
+        return audio_cache().get(key)
 
 
 def cache_key(engine_version: str, voice: Voice, text: str) -> str:
@@ -511,6 +539,13 @@ class Synth:
     cached: bool
 
 
+def cached(voice_id: str, text: str) -> Synth | None:
+    """The line's audio if it has been made before, without waiting for Piper."""
+    voice, clean = check_request(voice_id, text)
+    hit = _find_audio(cache_key(require_engine(), voice, clean)) if is_installed(voice) else None
+    return None if hit is None else Synth(hit, True)
+
+
 def synthesize(voice_id: str, text: str) -> Synth:
     """WAV audio for one line, from the cache when possible."""
     voice, clean = check_request(voice_id, text)
@@ -519,7 +554,7 @@ def synthesize(voice_id: str, text: str) -> Synth:
         raise NotInstalled(f"The voice {voice.name} is not installed yet.")
     cache = audio_cache()
     key = cache_key(version, voice, clean)
-    hit = cache.get(key)
+    hit = _find_audio(key)
     if hit is not None:
         return Synth(hit, True)
     for attempt in (1, 2):
@@ -646,7 +681,7 @@ def install(voice_id: str) -> dict:
         return st.public()
 
 
-def voice_list() -> dict:
+def voice_list(installed_only: bool = False) -> dict:
     return {
         "engine": {"name": "piper", **engine_status()},
         "max_text": MAX_TEXT,
@@ -665,5 +700,6 @@ def voice_list() -> dict:
                 "install": install_state(v),
             }
             for v in VOICES.values()
+            if not installed_only or is_installed(v)
         ],
     }

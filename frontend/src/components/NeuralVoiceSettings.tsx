@@ -3,6 +3,7 @@ import { previewNeuralVoice } from '../player/engine';
 import { defaultNeuralVoice, formatMB, langPrefs, neuralLanguages, type TtsVoice } from '../player/neural';
 import { installVoice, refreshCatalog, setNeuralLangPrefs, useNeural } from '../player/neuralStore';
 import { languageName } from '../player/voices';
+import { useServer } from '../server';
 import type { Gender } from '../types';
 import { SpeakerIcon, Spinner } from './Icons';
 
@@ -81,6 +82,7 @@ export function NeuralVoiceSettings({ langs }: { langs: string[] }) {
   const catalogError = useNeural((s) => s.catalogError);
   const settings = useNeural((s) => s.settings);
   const narratorId = useId();
+  const hosted = useServer((s) => s.hosted);
 
   if (!catalog) {
     if (status === 'error') {
@@ -148,8 +150,10 @@ export function NeuralVoiceSettings({ langs }: { langs: string[] }) {
         </p>
       )}
       <p className="text-xs text-stone-500 dark:text-stone-400">
-        Piper voices run on this computer, with no internet after the one-time download from Hugging Face. Each voice
-        is about 60–75 MB. Dialogue characters get the female or male voice; the voices and their licences are listed in
+        {hosted
+          ? 'Piper voices run on the demo server.'
+          : 'Piper voices run on this computer, with no internet after the one-time download from Hugging Face. Each voice is about 60–75 MB.'}{' '}
+        Dialogue characters get the female or male voice; the voices and their licences are listed in
         docs/voices.md.
       </p>
     </div>
