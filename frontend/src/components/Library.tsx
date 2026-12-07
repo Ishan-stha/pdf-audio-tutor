@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { askAnalyticsAgain, track, useAnalytics } from '../analytics';
 import { deleteBook, errorMessage, listBooks, loadSampleBook } from '../api';
 import { forgetPosition } from '../player/storage';
 import { useServer } from '../server';
@@ -22,9 +23,10 @@ function UploadPrivacy() {
   );
 }
 
-/** Public demo only: source code and credits. */
+/** Public demo only: source code, credits and the analytics choice. */
 function DemoFooter() {
-  const { hosted, source_url: url } = useServer();
+  const { hosted, source_url: url, ga_id: gaId } = useServer();
+  const choice = useAnalytics((s) => s.choice);
   if (!hosted) return null;
   const link = 'text-metro underline underline-offset-2 dark:text-metro-light';
   return (
@@ -38,6 +40,14 @@ function DemoFooter() {
         voice credits and licences
       </a>
       .
+      {gaId && choice && (
+        <p className="mt-2">
+          Google Analytics is {choice === 'granted' ? 'on' : 'off'} for this browser.{' '}
+          <button type="button" className={`${link} cursor-pointer`} onClick={askAnalyticsAgain}>
+            Change
+          </button>
+        </p>
+      )}
     </footer>
   );
 }
@@ -69,6 +79,7 @@ export function Library({ onOpen }: Props) {
     setSampleError(null);
     try {
       const book = await loadSampleBook();
+      track('sample_opened');
       onOpen(book.id);
     } catch (err) {
       setSampleError(errorMessage(err));
@@ -118,7 +129,12 @@ export function Library({ onOpen }: Props) {
       </section>
 
       <section aria-label="Upload a PDF" className="mb-10">
-        <UploadDropzone onUploaded={(book) => onOpen(book.id)} />
+        <UploadDropzone
+          onUploaded={(book) => {
+            track('pdf_uploaded');
+            onOpen(book.id);
+          }}
+        />
         <UploadPrivacy />
       </section>
 
