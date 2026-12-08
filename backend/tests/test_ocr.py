@@ -59,6 +59,8 @@ def test_scanned_page_gets_styles_from_the_style_cnn(sample_doc):
     words = [s for s in script.segments if s.text == "le voisin"]
     assert words and words[0].speaker is None
     assert any(s.style == "italic" and s.lang == "en" for s in script.segments)
+    in_card = [s.text for s in script.segments if s.group is not None and s.group == words[0].group]
+    assert in_card[0] == "le voisin" and len(in_card) == 3  # phrase, guide and meaning
 
 
 def test_scanned_page_saved_without_ocr_is_read_again(tmp_store, sample_pdf):

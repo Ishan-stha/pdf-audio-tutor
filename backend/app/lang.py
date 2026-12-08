@@ -46,6 +46,11 @@ def detect(text: str, prior: str, langs: tuple[str, ...]) -> tuple[str, float]:
     return code, best.value
 
 
+def likeliest(text: str, langs: tuple[str, ...]) -> str:
+    """The detector's best guess, however unsure it is."""
+    return _detector(langs).compute_language_confidence_values(text)[0].language.iso_code_639_1.name.lower()
+
+
 def split_languages(text: str, langs: tuple[str, ...]) -> list[tuple[int, int, str]]:
     """Sections of `text` in different languages: [(start, end, code), ...]."""
     found = _detector(langs).detect_multiple_languages_of(text)

@@ -31,6 +31,11 @@ export type Segment = {
   /** x0,y0,x1,y1 in PDF points, top-left origin (pdf.js viewport coords at scale 1) */
   rects: Rect[];
   block: number;
+  /**
+   * Neighbouring segments with the same number are one phrase card (phrase, pronunciation, meaning).
+   * Unique on the page; null or missing (older server): no card.
+   */
+  group?: number | null;
 };
 
 export type Speaker = { name: string; gender: Gender | null; reason: string | null };

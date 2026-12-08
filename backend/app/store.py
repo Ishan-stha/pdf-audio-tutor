@@ -2,7 +2,7 @@
 
 data/books/<id>/book.pdf       the uploaded PDF
 data/books/<id>/meta.json      Book fields plus the document's body font size
-data/books/<id>/pages/<n>.json the page script and the dialogue state at the end of the page
+data/books/<id>/pages/<n>.json the page script, the dialogue state at the end of the page and the parser's version
 
 The functions take the folder that holds the books; without one they use data/books. A public demo
 (hosted.py) has one such folder per visitor.
@@ -15,7 +15,9 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -23,7 +25,7 @@ from weakref import WeakValueDictionary
 import pymupdf
 
 from .models import Book, PageScript
-from .parse import Carry, document_body_size, parse_page
+from .parse import PARSER_VERSION, Carry, document_body_size, parse_page
 from .pdflock import PDF
 
 DATA = Path(os.environ.get("PDF_AUDIO_DATA", Path(__file__).resolve().parents[1] / "data"))
@@ -143,11 +145,39 @@ def _ocr_engine() -> str | None:
     return eng.name if eng else None
 
 
-def _cached(d: Path, n: int) -> dict | None:
-    f = d / "pages" / f"{n}.json"
-    if not f.exists():
+def load_json(file: Path) -> dict | None:
+    try:
+        return json.loads(file.read_text("utf-8"))
+    except (OSError, ValueError):  # not there, or being replaced (Windows)
         return None
-    hit = json.loads(f.read_text("utf-8"))
+
+
+def save_json(file: Path, data: dict) -> None:
+    """Replace the file in one step: others may be reading it. If that fails, it is made again next time."""
+    tmp = file.with_name(f"{file.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        for wait in (0.01, 0.05, 0.2, None):
+            try:
+                os.replace(tmp, file)
+                return
+            except PermissionError:  # Windows, while someone reads the old file
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except OSError:  # also when the book was deleted meanwhile
+        with suppress(OSError):
+            tmp.unlink()
+
+
+def _saved(d: Path, n: int) -> dict | None:
+    return load_json(d / "pages" / f"{n}.json")
+
+
+def _cached(d: Path, n: int) -> dict | None:
+    hit = _saved(d, n)
+    if hit is None or hit.get("parser") != PARSER_VERSION:  # the segments of an older parser may differ
+        return None
     # A scanned page saved while no OCR engine was available is read again once one is,
     # instead of staying "scanned, no text" for good.
     if hit["script"].get("needs_ocr") and hit.get("ocr") is None and _ocr_engine() is not None:
@@ -169,6 +199,23 @@ def get_page(book_id: str, n: int, books: Path | None = None) -> PageScript:
         return PageScript.model_validate(hit["script"]) if hit else _read_page(d, n)
 
 
+def _parse(doc: pymupdf.Document, d: Path, n: int, carry: Carry, args: dict) -> dict:
+    """Read a page from the PDF, in the form it is saved in."""
+    script, end = parse_page(doc, n, carry, **args)
+    out = {"parser": PARSER_VERSION, "script": script.model_dump(), "carry": {"speaker": end.speaker, "genders": end.genders}}
+    if script.needs_ocr:
+        out["ocr"] = _ocr_engine()
+    # A page of an older parser can hold text from a scan or a picture. While no OCR engine is available, keep that.
+    old = _saved(d, n)
+    if old and old.get("parser") != PARSER_VERSION and _text_length(old) > _text_length(out) and _ocr_engine() is None:
+        return old
+    return out
+
+
+def _text_length(page: dict) -> int:
+    return sum(c.isalnum() for s in page["script"]["segments"] for c in s["text"])
+
+
 def _read_page(d: Path, n: int) -> PageScript:
     meta = json.loads((d / "meta.json").read_text("utf-8"))
     if not 0 <= n < meta["pages"]:
@@ -176,16 +223,11 @@ def _read_page(d: Path, n: int) -> PageScript:
     with PDF, pymupdf.open(d / "book.pdf") as doc:
         args = dict(base=meta["base_lang"], target=meta["target_lang"], body_size=meta.get("body_size"))
         # A dialogue can run over a page break, so start from where the previous page left off.
-        prev = _cached(d, n - 1) if n > 0 else None
-        if prev:
+        carry = Carry()
+        if n > 0:
+            prev = _cached(d, n - 1) or _parse(doc, d, n - 1, Carry(), args)
             carry = Carry(prev["carry"]["speaker"], prev["carry"]["genders"])
-        elif n > 0:
-            carry = parse_page(doc, n - 1, **args)[1]
-        else:
-            carry = Carry()
-        script, end = parse_page(doc, n, carry, **args)
-    out = {"script": script.model_dump(), "carry": {"speaker": end.speaker, "genders": end.genders}}
-    if script.needs_ocr:
-        out["ocr"] = _ocr_engine()
-    (d / "pages" / f"{n}.json").write_text(json.dumps(out, ensure_ascii=False), "utf-8")
-    return script
+        out = _parse(doc, d, n, carry, args)
+    if out.get("parser") == PARSER_VERSION:
+        save_json(d / "pages" / f"{n}.json", out)
+    return PageScript.model_validate(out["script"])

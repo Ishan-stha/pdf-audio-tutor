@@ -1,6 +1,8 @@
 """Pronunciation guides in Nepali. Only the last tests need Piper; they skip themselves without it (as in CI)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -106,6 +108,8 @@ def test_french_before():
     guide = seg("guide", "phonetic")
     assert before(seg("Say", lang="en"), seg("Merci."), guide) == "Merci."
     assert before(seg("l’hôtel"), seg("m", lang="en"), guide) == "l’hôtel,"
+    assert before(seg("têtu"), seg("e", lang="en"), guide) == "têtu,"
+    assert before(seg("Merci"), seg("e"), guide) == "Merci, e,"  # the letter itself, not a mark
     assert before(seg("Merci"), seg("thank you", lang="en"), guide) == ""
     assert before(seg("Salut"), seg("sah-lew", "phonetic"), seg("Merci"), guide) == "Merci,"
     marc = seg("guide", "phonetic", speaker="Marc")
@@ -148,6 +152,24 @@ def test_api(book, tmp_store, monkeypatch):
     monkeypatch.setattr(pronounce, "VERSION", pronounce.VERSION + 1)
     client.get(url(book))
     assert len(calls) == 2  # an older version is made again
+
+
+def test_ipa_of_an_older_parser_is_not_used(book, tmp_store, monkeypatch):
+    """The IPA is saved by segment id, and the older parser may have given that id to another guide."""
+    monkeypatch.setattr(pronounce, "french_ipa", lambda texts: [pronounce.clean_ipa("bɔ̃ʒuʁ!") if "Bonjour" in t else "" for t in texts])
+    client = TestClient(app)
+    got = client.get(url(book)).json()
+    guides = [s.id for s in tmp_store.get_page(book.id, 0).segments if s.kind == "phonetic"]
+    file = tmp_store.BOOKS / book.id / "pages" / "0.ipa.json"
+    version = json.loads(file.read_text("utf-8"))["version"]
+    file.write_text(json.dumps({"version": 1, "ipa": {guides[1]: "a"}}), "utf-8")  # as saved by the first release
+    assert client.get(url(book)).json() == got
+    file.write_text(json.dumps({"version": version, "ipa": {guides[1]: "a"}}), "utf-8")
+    assert list(client.get(url(book)).json()) == [guides[1]]
+    page = tmp_store.get_page(book.id, 0)
+    page.segments.insert(0, page.segments[0])  # the same ids, but another page script
+    monkeypatch.setattr(tmp_store, "get_page", lambda *a: page)
+    assert client.get(url(book)).json() == got
 
 
 def test_api_errors(book, monkeypatch):

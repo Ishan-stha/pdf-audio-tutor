@@ -11,6 +11,7 @@ The IPA is kept in pages/<n>.ipa.json next to the page script, so another script
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -25,10 +26,11 @@ from pathlib import Path
 from . import store, tts
 from .models import PageScript, Segment
 from .nepali import TILDE, VOWELS, to_nepali
+from .parse import GENDER_MARK
 
 SCRIPTS: dict[str, Callable[[str], str | None]] = {"ne": to_nepali}
 HELPER = Path(__file__).resolve().parents[1] / "helpers" / "espeak_ipa.py"
-VERSION = 1  # raise it when the IPA of a page can change, so saved pages are made again
+VERSION = 1  # raise it when the IPA of the same segments can change, so saved pages are made again
 MIN_MATCH = 0.7  # how alike guide and French must sound
 MAX_SEGMENTS = 8  # how far back a guide can reach
 TIMEOUT = 60
@@ -172,14 +174,12 @@ def _link(words: list[str], sounds: list[list[str]], want: list[str], begins: se
 
 # ---------------------------------------------------------------- a page
 
-_GENDER_MARK = re.compile(r"\W*(?:m|f|mpl|fpl|pl)(?:\W+(?:m|f|pl))?\W*")
-
-
 def french_before(segments: list[Segment], i: int, target: str) -> str:
     """The French right before segment i, which may be several sentences of one speaker."""
     found: list[str] = []
     j = i - 1
-    if j > 0 and segments[j].kind == "text" and _GENDER_MARK.fullmatch(segments[j].text):  # "l’hôtel m (loh-tehl)"
+    # a gender mark can stand between the French and its guide
+    if j > 0 and segments[j].kind == "text" and segments[j].lang != target and GENDER_MARK.fullmatch(segments[j].text):
         j -= 1
     while j >= 0 and len(found) < MAX_SEGMENTS:
         s = segments[j]
@@ -189,6 +189,12 @@ def french_before(segments: list[Segment], i: int, target: str) -> str:
         found.insert(0, text if text.endswith((",", ".", ";", ":", "?", "!", "…")) else text + ",")
         j -= 1
     return " ".join(found)
+
+
+def _version(page: PageScript) -> str:
+    """The IPA is saved by segment id, so it is only good for exactly this page script: a page that is
+    read again, by another parser or with OCR, may give the same id to another segment."""
+    return f"{VERSION} {hashlib.sha256(page.model_dump_json().encode()).hexdigest()}"
 
 
 def page_ipa(script: PageScript, target: str) -> dict[str, str]:
@@ -211,22 +217,17 @@ def page_guides(book_id: str, n: int, script_name: str, books: Path | None = Non
     if not any(s.kind == "phonetic" for s in page.segments):
         return {}
     file = store.pdf_path(book_id, books).parent / "pages" / f"{n}.ipa.json"
-    ipa = _saved(file)
+    version = _version(page)
+    ipa = _saved(file, version)
     if ipa is None:
         with _helper_lock:
-            ipa = _saved(file)  # another request may have made it while we waited
+            ipa = _saved(file, version)  # another request may have made it while we waited
             if ipa is None:
                 ipa = page_ipa(page, book.target_lang)
-                try:
-                    file.write_text(json.dumps({"version": VERSION, "ipa": ipa}, ensure_ascii=False), "utf-8")
-                except OSError:  # the book was deleted meanwhile
-                    pass
+                store.save_json(file, {"version": version, "ipa": ipa})
     return {k: text for k, v in ipa.items() if (text := write(v))}
 
 
-def _saved(file: Path) -> dict[str, str] | None:
-    try:
-        hit = json.loads(file.read_text("utf-8"))
-        return hit["ipa"] if hit["version"] == VERSION else None
-    except (OSError, ValueError, KeyError):
-        return None
+def _saved(file: Path, version: str) -> dict[str, str] | None:
+    hit = store.load_json(file)
+    return hit["ipa"] if hit and hit.get("version") == version else None

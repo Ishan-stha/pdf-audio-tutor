@@ -17,6 +17,7 @@ import {
   upcoming,
   type TtsVoice,
 } from '../src/player/neural.ts';
+import { groupSegments } from '../src/player/groups.ts';
 import { isShadowLine, isShadowTimes, shadowPauseMs, shadowStep } from '../src/player/shadow.ts';
 import { pickViewPage, visibleFraction } from '../src/player/viewport.ts';
 import type { Segment } from '../src/types.ts';
@@ -261,6 +262,40 @@ test('page in view: the page filling most of the screen, steady between two page
   // Nothing on screen.
   assert.equal(pickViewPage([box(0, 2000)], 0, 56, 800), null);
   assert.equal(pickViewPage([], 0, 56, 800), null);
+});
+
+// ---------------------------------------------------------------- phrase cards
+
+const inGroup = (group: number | null, ...segs: Segment[]) => segs.map((s) => ({ ...s, group }));
+/** "a" for a single line, "[a b]" for a card */
+const layout = (segs: Segment[]) =>
+  groupSegments(segs).map((it) => (it.type === 'line' ? it.seg.id : `[${it.lines.map((l) => l.seg.id).join(' ')}]`));
+const roles = (segs: Segment[]) => groupSegments(segs).flatMap((it) => (it.type === 'card' ? it.lines.map((l) => l.role) : ['line']));
+const phrase = (n: number) => [seg(`f${n}`, 'fr', 'text'), seg(`p${n}`, 'fr', 'phonetic'), seg(`e${n}`, 'en', 'text')];
+
+test('cards: one group is one card, null or missing group stays a line', () => {
+  assert.deepEqual(layout([seg('h', 'en', 'heading'), ...inGroup(0, ...phrase(1)), ...inGroup(null, seg('x', 'en', 'text'))]), ['h', '[f1 p1 e1]', 'x']);
+  assert.deepEqual(layout(phrase(1)), ['f1', 'p1', 'e1']); // older server: no field
+  assert.deepEqual(layout(inGroup(null, ...phrase(1))), ['f1', 'p1', 'e1']);
+  assert.deepEqual(layout([]), []);
+});
+test('cards: neighbours stay separate and the order never changes', () => {
+  assert.deepEqual(layout([...inGroup(1, ...phrase(1)), ...inGroup(2, ...phrase(2))]), ['[f1 p1 e1]', '[f2 p2 e2]']);
+  // The same number again after another line is not expected, but must not move lines.
+  const odd = [...inGroup(1, ...phrase(1)), seg('x', 'en', 'text'), ...inGroup(1, ...phrase(2))];
+  assert.deepEqual(layout(odd), ['[f1 p1 e1]', 'x', '[f2 p2 e2]']);
+  assert.deepEqual(groupSegments(odd).flatMap((it) => (it.type === 'card' ? it.lines.map((l) => l.seg) : [it.seg])), odd);
+});
+test('cards: roles of the lines, also in dialogues and incomplete groups', () => {
+  assert.deepEqual(roles(inGroup(1, ...phrase(1))), ['phrase', 'guide', 'meaning']);
+  const [f, p, e] = phrase(1) as [Segment, Segment, Segment];
+  const mark = seg('g', 'en', 'text', 'f, pl');
+  assert.deepEqual(roles(inGroup(1, f, mark, p, e)), ['phrase', 'mark', 'guide', 'meaning']);
+  assert.deepEqual(roles(inGroup(1, f, { ...mark, text: 'e' }, p, e)), ['phrase', 'mark', 'guide', 'meaning']); // "grand(e)"
+  assert.deepEqual(roles(inGroup(1, f, { ...f, id: 'f2' }, p, e, { ...e, id: 'e2' })), ['phrase', 'phrase', 'guide', 'meaning', 'meaning']);
+  assert.deepEqual(roles(inGroup(1, f, p)), ['phrase', 'guide']);
+  assert.deepEqual(roles(inGroup(1, f, e)), ['phrase', 'meaning']); // no guide
+  assert.deepEqual(layout(inGroup(1, f)), ['f1']); // nothing to join
 });
 
 console.log(`\n${passed} checks passed`);

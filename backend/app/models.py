@@ -25,6 +25,7 @@ class Segment(BaseModel):
     gender: Gender | None = None
     rects: list[Rect] = Field(default_factory=list, description="Boxes to highlight, PDF points, top-left origin")
     block: int
+    group: int | None = Field(default=None, description="Same number: one card of phrase, pronunciation guide and meaning, in this order")
 
 
 class Speaker(BaseModel):

@@ -5,14 +5,18 @@ Pipeline
 2. runs      group characters into runs of the same style; parentheses become their own run
 3. classify  each run gets a kind (text / heading / phonetic / speaker) and a language
 4. dialogue  speaker labels ("Marc:") attach the lines after them to a speaker
-5. segments  merge neighbouring runs that sound the same, split into sentences,
+5. cards     a phrase, its pronunciation guide and its meaning get the same group number
+6. segments  merge neighbouring runs that sound the same, split into sentences,
              and keep the boxes each segment covers so the viewer can highlight it
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 import pymupdf
@@ -21,6 +25,8 @@ from . import lang as L
 from .models import PageScript, Segment, Speaker
 from .names import guess_gender
 
+PARSER_VERSION = 2  # raise it when the segments of a page can change, so saved pages are read again (store.py)
+
 SPEAKER_LABEL = re.compile(r"^\s*((?:[A-ZÀ-Ý][\w’'.\-]*)(?:\s+[A-ZÀ-Ý][\w’'.\-]*){0,2})\s*:\s*")
 NOT_SPEAKERS = {
     "note", "tip", "remember", "warning", "example", "examples", "answer", "answers", "question", "key",
@@ -28,7 +34,15 @@ NOT_SPEAKERS = {
 }
 PAGE_NUMBER = re.compile(r"^\s*(?:\d{1,4}|[ivxlcdm]{1,6})\s*$", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?…])[\"”»)]*\s+(?=[\"“«(¿¡]?[A-ZÀ-Ý0-9])")
+SENTENCE_MARKS = (".", "!", "?", "…")
 ABBREV = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|St|M|Mme|Mlle|Mgr|etc|vs|No|p|pp|e\.g|i\.e|cf)\.)$")
+
+# What dictionaries print next to a word: "l’arrosoir m", "(m/f)", "f pl", and the feminine ending of "grand(e)".
+GENDER_MARK = re.compile(r"\W*(?:m|f|mpl|fpl|pl|e)(?:\W+(?:m|f|pl))?\W*")
+# The rest of a word list line after the guide: ": to water", "f: barn". No full sentences, which would be an
+# explanation, but a full stop may follow a few words.
+LISTED_MEANING = re.compile(r"(?:[mf](?:\W+(?:m|f|pl))?)? ?: ?(?:\w[^.!?…]*|[^\W\d_A-ZÀ-Ý][^\s.!?…]*(?: [^\s.!?…]+){0,3}\.)")
+MAX_LISTED = 150  # characters
 
 
 @dataclass
@@ -54,6 +68,7 @@ class Run:
     lang: str = ""
     speaker: str | None = None
     lang_hint: str | None = None  # language found by splitting mixed text (OCR pages have no typography)
+    group: int | None = None  # the card it belongs to
 
     @property
     def text(self) -> str:
@@ -365,11 +380,166 @@ def _dialogue(runs: list[Run], carry: Carry, base: str) -> tuple[str | None, dic
     return speaker, context
 
 
+def _phrase_start(runs: list[Run], guide: int, target: str) -> int | None:
+    """Index of the first run of the phrase that the guide belongs to, None if there is no phrase right before it."""
+    i = guide - 1
+    if i > 0 and runs[i].kind == "text" and runs[i].lang != target and GENDER_MARK.fullmatch(runs[i].text):
+        i -= 1
+    if i < 0 or runs[i].kind not in ("text", "heading") or runs[i].lang != target:
+        return None
+    own_block = runs[guide].block != runs[i].block
+    spelled = L.letters(runs[guide].text)  # a guide has about as many letters as its phrase
+    size = L.letters(runs[i].text)
+    while i > 0:
+        p, r = runs[i - 1], runs[i]
+        if (p.kind, p.lang, p.speaker) != (r.kind, r.lang, r.speaker):
+            break
+        more = L.letters(p.text)
+        if p.block != r.block:
+            # One guide covers a speaker's whole turn, which can be several blocks. But a speaker stays active after
+            # the dialogue ends, so never take more than the guide can spell. A colon ends a label that was not
+            # recognized, such as "Le vendeur:".
+            end = p.text.rstrip()[-1:]
+            if not r.speaker or size + more > spelled * 1.25 or end == ":":
+                break
+            # A guide next to its phrase is usually complete: "le seau" / "le voisin (luh vwah-zaN)".
+            if not own_block and (size > spelled / 2 or end in SENTENCE_MARKS):
+                break
+        size += more
+        i -= 1
+    return i if any(L.letters(r.text) for r in runs[i:guide]) else None  # a number or a stray mark is no phrase
+
+
+def _plain_words(text: str) -> list[str]:
+    text = unicodedata.normalize("NFD", text.casefold())
+    return L.WORD.findall("".join(c for c in text if not unicodedata.combining(c)))
+
+
+def _has_guide(runs: list[Run], i: int, base: str, langs: tuple[str, ...]) -> bool:
+    """Whether the next run is the pronunciation of run i, which makes run i a phrase."""
+    if i + 1 == len(runs) or runs[i + 1].block != runs[i].block:
+        return False
+    # A short guide can be taken for text, and a short phrase for the base language: "bonne route (bohn rooht)".
+    return runs[i + 1].kind == "phonetic" or (runs[i + 1].paren and L.likeliest(runs[i].text, langs) != base)
+
+
+def _in_base(r: Run, guide: Run, phrase: dict[str, None], base: str, target: str, langs: tuple[str, ...]) -> bool:
+    """Whether a run after a guide is in the base language, also if it was taken for something else."""
+    if r.kind == "phonetic":
+        # "(well-known)" has the hyphen of a guide. A second real guide, "(luh) (lah)", looks like the first.
+        if r.paren and r.italic == guide.italic:
+            return False
+        syllables = L.respell_ratio(r.text.replace("-", " "))
+        return syllables == 0 or (syllables <= 0.5 and L.detect(r.text, target, langs)[0] == base)
+    if r.lang == base:
+        return True
+    # A meaning can repeat words of the phrase: "(soufflé)", "(Zoé, where are you?)". The other words decide, without
+    # accents, which English keeps in words it has borrowed.
+    words = _plain_words(r.text)
+    other = [w for w in words if w not in phrase]
+    if other:
+        return L.likeliest(" ".join(other), langs) == base
+    # "(soufflé)" for "le soufflé", but not "(le vélo)" for "le petit vélo"
+    return r.paren and bool(words) and (words[0] != next(iter(phrase)) or len(words) == len(phrase))
+
+
+def _closed(r: Run) -> bool:
+    """False for "(mehr-see). ": what follows starts something new."""
+    return not r.paren or r.text.rstrip().endswith(")")
+
+
+def _listed_end(runs: list[Run], i: int) -> int:
+    """End of the block if it continues after the guide, at run i, like a line of a word list: ": to water"; else i."""
+    text = runs[i - 1].text.rpartition(")")[2]
+    end = i
+    while end < len(runs) and runs[end].block == runs[i].block:
+        text += runs[end].text
+        if runs[end].bold or runs[end].heading or len(text) > MAX_LISTED:
+            return i
+        end += 1
+    return end if LISTED_MEANING.fullmatch(" ".join(text.split())) else i
+
+
+def _meaning_end(runs: list[Run], start: int, guide: int, i: int, in_base: Callable[[Run, Run], bool],
+                 base: str, langs: tuple[str, ...]) -> int:
+    """End of the meaning that begins at run i, i if there is none. The phrase begins at `start`, its guide at `guide`."""
+    if i == len(runs) or runs[i].speaker != runs[i - 1].speaker:
+        return i
+    first, before = runs[i], runs[i - 1]
+    if first.block == runs[start].block and (start == 0 or runs[start - 1].block != first.block):
+        end = _listed_end(runs, i)
+        if end > i and all(in_base(r, before) for r in runs[i:end]):
+            return end
+
+    if first.bold or first.kind not in ("text", "phonetic") or not _closed(before):
+        return i
+    in_turn = start > 0 and runs[start - 1].kind == "speaker"
+    own_block = runs[guide].block != runs[guide - 1].block
+    # A new block can only continue a card if the guide has its own block too, or in a turn:
+    # in a table, the next cell is the next entry.
+    if first.block != before.block and not own_block and not (in_turn and (first.italic or first.paren)):
+        return i
+    if not first.paren:
+        if first.kind != "text" or not ((first.italic and not before.italic) or in_turn):
+            return i
+        if _has_guide(runs, i, base, langs):
+            return i
+    if not in_base(first, before):
+        return i
+
+    end = i + 1
+    open_brackets = first.text.count("[") - first.text.count("]")
+    while end < len(runs):
+        p, r = runs[end - 1], runs[end]
+        if r.block != first.block or r.speaker != first.speaker or r.kind != "text" or r.bold:
+            break
+        if r.paren:
+            more = _closed(p)  # "(How are you?) (formal)"
+        elif open_brackets > 0:
+            more = True
+        else:
+            unfinished = in_turn and p.text.rstrip()[-1:] not in SENTENCE_MARKS
+            more = not first.paren and (r.italic == first.italic or unfinished)
+            if not more and not first.paren and r.text[0].islower():
+                return i  # a stressed word in running text: "(mehr-see) *very* often"
+        if not more or not in_base(r, before):
+            break
+        open_brackets += r.text.count("[") - r.text.count("]")
+        end += 1
+    return end
+
+
+def _cards(runs: list[Run], base: str, target: str, langs: tuple[str, ...]) -> None:
+    """Give the runs of a phrase, its pronunciation guide and its meaning the same group number."""
+    group = 0
+    i = 0
+    while i < len(runs):
+        guide = i
+        i += 1
+        if runs[guide].kind != "phonetic":
+            continue
+        start = _phrase_start(runs, guide, target)
+        if start is None:
+            continue
+        phrase = dict.fromkeys(_plain_words(" ".join(r.text for r in runs[start:guide])))
+        in_base = partial(_in_base, phrase=phrase, base=base, target=target, langs=langs)
+        end = _meaning_end(runs, start, guide, i, in_base, base, langs)
+        while end == i and i < len(runs) and (runs[i].kind, runs[i].block, runs[i].speaker) == ("phonetic", runs[guide].block, runs[guide].speaker):
+            i += 1  # a guide in several runs
+            end = _meaning_end(runs, start, guide, i, in_base, base, langs)
+        for r in runs[start:end]:
+            r.group = group
+        for r in runs[i:end]:
+            r.kind, r.lang = "text", base
+        group += 1
+        i = end
+
+
 def _merge(runs: list[Run]) -> list[Run]:
     out: list[Run] = []
     for r in runs:
         p = out[-1] if out else None
-        if p and p.block == r.block and p.kind == r.kind and p.lang == r.lang and p.speaker == r.speaker and r.kind != "speaker":
+        if p and p.block == r.block and p.kind == r.kind and p.lang == r.lang and p.speaker == r.speaker and p.group == r.group and r.kind != "speaker":
             p.chars.extend(r.chars)
             p.italic = p.italic and r.italic
             p.bold = p.bold and r.bold
@@ -470,6 +640,7 @@ def parse_page(
         runs = _split_by_language(runs, langs)
     _classify(runs, base, target, langs)
     end_speaker, context = _dialogue(runs, carry, base)
+    _cards(runs, base, target, langs)
     runs = _merge(runs)
 
     # Genders: what the scene says about each speaker, then what they say themselves.
@@ -506,7 +677,7 @@ def parse_page(
                 style=style,  # type: ignore[arg-type]
                 speaker=r.speaker if r.kind != "speaker" else _speakable(text[a:b], "speaker"),
                 gender=genders.get(r.speaker or _speakable(text[a:b], "speaker")),  # type: ignore[arg-type]
-                rects=_rects(chars), block=r.block,
+                rects=_rects(chars), block=r.block, group=r.group,
             ))
             n += 1
     script.speakers = speakers
