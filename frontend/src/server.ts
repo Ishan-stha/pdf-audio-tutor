@@ -13,6 +13,8 @@ export type ServerConfig = {
   max_books: number | null;
   keep_hours: number | null;
   source_url: string;
+  /** Google Analytics Measurement ID; only on a public demo that has one */
+  ga_id: string | null;
 };
 
 export const useServer = create<ServerConfig>()(() => ({
@@ -22,6 +24,7 @@ export const useServer = create<ServerConfig>()(() => ({
   max_books: null,
   keep_hours: null,
   source_url: 'https://github.com/Ishan-stha/pdf-audio-tutor',
+  ga_id: null,
 }));
 
 function newSecret(): string {

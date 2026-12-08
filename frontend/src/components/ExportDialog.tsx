@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { track } from '../analytics';
 import { errorMessage, exportAudio, prepareExport, type ExportBody } from '../api';
 import { parsePageRange } from '../player/neural';
 import { useNeural } from '../player/neuralStore';
@@ -89,6 +90,7 @@ export function ExportDialog({ open, onClose }: { open: boolean; onClose: () => 
       const result = await exportAudio(book.id, body, ctrl.signal);
       if (ctrl.signal.aborted) return;
       download(result.blob, result.filename);
+      track('mp3_exported');
       setPhase({ kind: 'done', filename: result.filename, seconds: result.seconds, skipped: result.skipped });
     } catch (err) {
       if (ctrl.signal.aborted) return;

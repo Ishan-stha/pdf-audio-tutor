@@ -32,6 +32,7 @@ from . import export, ocr, store, tts
 SOURCE_URL = "https://github.com/Ishan-stha/pdf-audio-tutor"
 MB = 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+_GA_ID = re.compile(r"G-[A-Z0-9]{4,20}")
 _SWEEP_SECONDS = 600
 
 
@@ -63,6 +64,12 @@ def keep_hours() -> float:
     return _number("PDF_AUDIO_KEEP_HOURS", 3)
 
 
+def ga_id() -> str | None:
+    """Google Analytics Measurement ID (PDF_AUDIO_GA_ID). Only a public demo has one."""
+    value = os.environ.get("PDF_AUDIO_GA_ID", "").strip().upper()
+    return value if enabled() and _GA_ID.fullmatch(value) else None
+
+
 def config() -> dict:
     """What the interface needs to know about this server."""
     on = enabled()
@@ -73,6 +80,7 @@ def config() -> dict:
         "max_books": max_books() if on else None,
         "keep_hours": keep_hours() if on else None,
         "source_url": SOURCE_URL,
+        "ga_id": ga_id(),
     }
 
 

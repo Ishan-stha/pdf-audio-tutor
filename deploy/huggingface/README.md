@@ -21,6 +21,8 @@ Press **Try the sample lesson** to start.
 - **Source code and how it works:** https://github.com/Ishan-stha/pdf-audio-tutor
 - **Your PDFs:** only the browser that uploaded a PDF can open it. It is deleted after 3 hours without use, and
   whenever the demo restarts. Please upload only PDFs you are allowed to use, and nothing confidential.
+- **Analytics:** the demo may ask to use Google Analytics cookies to count visits and features used. Nothing is loaded
+  from Google Analytics unless you allow it, and your PDFs, their names and their text are never sent to it.
 - **Limits of this demo:** 50 MB and 1,000 pages per PDF, 5 PDFs per visitor, MP3 export of 10 pages at a time.
   Run the app on your own computer for none of these.
 - **Licences:** the app's own code is MIT. It uses PyMuPDF (AGPL-3.0), so this demo as a whole is under AGPL-3.0.

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { initAnalytics } from './analytics';
 import { getServerConfig } from './api';
 import { initVoices } from './player/engine';
 import { preferNeuralVoices } from './player/neuralStore';
@@ -10,6 +11,7 @@ import './index.css';
 
 void initVoices();
 unlockAudioOnFirstTap();
+initAnalytics();
 
 getServerConfig().then(
   (config) => {

@@ -160,6 +160,18 @@ By default the app is for one person on one computer: whoever can reach the serv
 
 [`deploy/huggingface/`](deploy/huggingface) has the Dockerfile and Space README for Hugging Face Spaces.
 
+### Visitor numbers (optional)
+
+The demo can use Google Analytics to count visits and four actions: `sample_opened`, `pdf_uploaded`,
+`playback_started` (once each time a book is opened) and `mp3_exported`. The local app never loads it.
+
+1. In [Google Analytics](https://analytics.google.com), create a property with a **Web** data stream and turn
+   **Enhanced measurement** off. It records page addresses by itself, and the reader's address contains the book's ID.
+2. Set `PDF_AUDIO_GA_ID` to the Measurement ID (`G-…`). On Hugging Face: the Space's **Settings → Variables**.
+
+Visitors are asked first, and nothing is loaded from Google Analytics unless they allow it. They can change their
+answer at the bottom of the library page. File names, book titles and text are never sent.
+
 ## Project layout
 
 ```

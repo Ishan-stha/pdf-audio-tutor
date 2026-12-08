@@ -39,6 +39,21 @@ def test_config_says_what_kind_of_server_this_is(demo, monkeypatch):
     assert not cfg["hosted"] and cfg["max_upload_mb"] == 200
 
 
+def test_only_a_public_demo_with_a_valid_id_has_analytics(demo, monkeypatch):
+    def ga_id():
+        return demo.get("/api/config").json()["ga_id"]
+
+    monkeypatch.delenv("PDF_AUDIO_GA_ID", raising=False)
+    assert ga_id() is None
+    monkeypatch.setenv("PDF_AUDIO_GA_ID", " G-TEST123456 ")
+    assert ga_id() == "G-TEST123456"
+    monkeypatch.setenv("PDF_AUDIO_GA_ID", "UA-1234-5")
+    assert ga_id() is None
+    monkeypatch.setenv("PDF_AUDIO_GA_ID", "G-TEST123456")
+    monkeypatch.delenv("PDF_AUDIO_HOSTED")
+    assert ga_id() is None
+
+
 def test_a_visitor_cannot_see_or_touch_another_visitors_book(demo, sample_pdf):
     book = put(demo, sample_pdf).json()
     url = f"/api/books/{book['id']}"
