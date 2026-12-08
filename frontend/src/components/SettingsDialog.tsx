@@ -2,6 +2,7 @@ import { useId, useMemo } from 'react';
 import { previewVoice, setVoiceSettings } from '../player/engine';
 import type { SpeechEngineKind } from '../player/neural';
 import { setNeuralSettings, useNeural } from '../player/neuralStore';
+import { GUIDE_SCRIPTS, hasGuideScripts, setGuideScript, useGuideScript, type GuideScript } from '../player/pronunciation';
 import { primaryLang } from '../player/queue';
 import { usePlayer, type VoiceSettings } from '../player/store';
 import { bestVoice, languageName, voiceGender, voicesFor } from '../player/voices';
@@ -42,6 +43,30 @@ function EngineChoice() {
         </label>
       ))}
     </fieldset>
+  );
+}
+
+/** The script that pronunciation guides like (bohN-zhoohr) are shown in. */
+function GuideChoice() {
+  const id = useId();
+  const script = useGuideScript((s) => s.script);
+  return (
+    <section className="mt-6 flex flex-col gap-1.5 border-t border-line pt-5 dark:border-night-3">
+      <label htmlFor={id} className="text-lg font-bold text-metro dark:text-metro-light">
+        Pronunciation guides
+      </label>
+      <select id={id} className="field" value={script} onChange={(e) => setGuideScript(e.target.value as GuideScript)} aria-describedby={`${id}-hint`}>
+        {GUIDE_SCRIPTS.map((g) => (
+          <option key={g.value} value={g.value}>
+            {g.label}
+          </option>
+        ))}
+      </select>
+      <p id={`${id}-hint`} className="text-sm text-stone-600 dark:text-stone-300">
+        How the script panel writes guides like (bohN-zhoohr). Spellings are approximate: some French sounds have no
+        Nepali letter, so listen to the audio too.
+      </p>
+    </section>
   );
 }
 
@@ -219,6 +244,7 @@ export function SettingsDialog({ open, onClose }: Props) {
           </p>
         </div>
       )}
+      {hasGuideScripts(book) && <GuideChoice />}
     </Modal>
   );
 }

@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import export, hosted, store, tts
+from . import export, hosted, pronounce, store, tts
 from .models import Book, PageScript
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -141,6 +141,22 @@ def page(book_id: str, n: int, request: Request, shelf: Shelf) -> PageScript:
             return store.get_page(book_id, n, shelf)
     except store.NotFound as e:
         raise _404(e) from e
+
+
+@app.get("/api/books/{book_id}/pages/{n}/pronunciation/{script}")
+def pronunciation(book_id: str, n: int, script: str, request: Request, shelf: Shelf) -> dict[str, str]:
+    """The page's pronunciation guides in another script ("ne": Nepali), by segment id. Guides that could not be
+    matched to the French before them are left out."""
+    if script not in pronounce.SCRIPTS:
+        raise HTTPException(404, f"Unknown script: {script}")
+    hosted.rate("page", request)
+    try:
+        with hosted.pages():
+            return pronounce.page_guides(book_id, n, script, shelf)
+    except store.NotFound as e:
+        raise _404(e) from e
+    except pronounce.Unavailable as e:
+        raise HTTPException(503, str(e)) from e
 
 
 # ---------------------------------------------------------------- neural voices (optional Piper)

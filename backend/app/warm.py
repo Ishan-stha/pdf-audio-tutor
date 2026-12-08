@@ -1,13 +1,13 @@
 """Prepare a public demo while its container is built:  python -m app.warm
 
-Downloads the voices and OCR models, then reads the sample lesson once and keeps its page scripts and
-audio, so the sample starts at once and costs the server nothing however many people try it.
+Downloads the voices and OCR models, then reads the sample lesson once and keeps its page scripts,
+pronunciation and audio, so the sample starts at once and costs the server nothing however many people try it.
 """
 from __future__ import annotations
 
 import shutil
 
-from . import export, ocr, store, tts
+from . import export, ocr, pronounce, store, tts
 from .main import SAMPLE
 
 VOICES = [v.id for v in tts.VOICES.values() if v.default] + ["fr_FR-upmc-medium-pierre"]  # Pierre's model includes Jessica
@@ -39,6 +39,7 @@ def main() -> None:
         script = store.get_page(book.id, n, shelf)
         if not script.segments:
             raise SystemExit(f"Nothing was read on page {n + 1} of the sample.")
+        pronounce.page_guides(book.id, n, "ne", shelf)
         for voice_id, text in export.page_lines(script, book, opts)[0]:
             tts.synthesize(voice_id, text)
             lines += 1

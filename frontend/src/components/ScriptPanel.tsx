@@ -1,8 +1,10 @@
 import { memo, useEffect, useRef } from 'react';
 import type { Gender, PageScript, Segment } from '../types';
 import { languageName } from '../player/voices';
+import { usePageGuides } from '../player/pronunciation';
 import { primaryLang } from '../player/queue';
 import { effectiveGender, useSpeakers } from '../player/speakers';
+import { usePlayer } from '../player/store';
 import { SpeakerList } from './SpeakerList';
 import { Spinner } from './Icons';
 
@@ -34,6 +36,8 @@ const Row = memo(function Row({
   current,
   playable,
   readPhonetics,
+  guide,
+  guideLang,
   onSelect,
 }: {
   seg: Segment;
@@ -42,6 +46,9 @@ const Row = memo(function Row({
   current: boolean;
   playable: boolean;
   readPhonetics: boolean;
+  /** a pronunciation guide in the reader's own script */
+  guide?: string;
+  guideLang?: string;
   onSelect: (id: string) => void;
 }) {
   if (seg.kind === 'speaker') {
@@ -64,12 +71,12 @@ const Row = memo(function Row({
         type="button"
         onClick={() => onSelect(seg.id)}
         aria-current={current ? 'true' : undefined}
-        aria-label={`${playable ? 'Play from' : 'Start near'}: ${seg.text}`}
+        aria-label={`${playable ? 'Play from' : 'Start near'}: ${guide ?? seg.text}`}
         className={`flex min-h-11 w-full items-start gap-2 rounded-lg border-l-4 px-2 py-2 text-left text-sm transition-colors ${
           current
             ? 'border-signal bg-highlight/60 text-ink dark:bg-highlight/90'
             : 'border-transparent hover:bg-metro-soft dark:hover:bg-night-3'
-        } ${!playable && !current ? 'opacity-55' : ''}`}
+        } ${!playable && !current && !guide ? 'opacity-55' : ''}`}
       >
         <span className="mt-0.5 shrink-0">
           <LangBadge lang={seg.lang} />
@@ -78,10 +85,15 @@ const Row = memo(function Row({
           {seg.speaker && (
             <span className="mr-1 text-xs font-semibold text-metro dark:text-metro-light">{seg.speaker}:</span>
           )}
+          {guide && (
+            <span lang={guideLang} className="mr-2 text-base font-medium">
+              {guide}
+            </span>
+          )}
           <span
-            className={`${seg.kind === 'heading' ? 'font-display text-base font-bold' : ''} ${
+            className={`${guide ? `text-xs ${current ? '' : 'text-stone-500 dark:text-stone-400'}` : ''} ${seg.kind === 'heading' ? 'font-display text-base font-bold' : ''} ${
               seg.style === 'bold' || seg.style === 'bolditalic' ? 'font-semibold' : ''
-            } ${seg.style === 'italic' || seg.style === 'bolditalic' ? 'italic' : ''} ${skippedPhonetic ? 'line-through' : ''}`}
+            } ${seg.style === 'italic' || seg.style === 'bolditalic' ? 'italic' : ''} ${skippedPhonetic && !guide ? 'line-through' : ''}`}
           >
             {seg.text}
           </span>
@@ -96,6 +108,8 @@ const Row = memo(function Row({
 export function ScriptPanel({ script, loading, currentId, playableIds, readPhonetics, onSelect }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const overrides = useSpeakers((s) => s.overrides);
+  const book = usePlayer((s) => s.book);
+  const { script: guideScript, guides, error: guideError } = usePageGuides(book, script);
 
   // Scroll only this panel (never the window) to keep the current line visible.
   useEffect(() => {
@@ -131,6 +145,11 @@ export function ScriptPanel({ script, loading, currentId, playableIds, readPhone
     body = (
       <>
       <SpeakerList speakers={script.speakers} />
+      {guideError && (
+        <p role="status" className="px-4 pt-3 text-xs text-amber-800 dark:text-amber-300">
+          Showing the book’s own pronunciation guides. {guideError}
+        </p>
+      )}
       <ol className="flex flex-col gap-0.5 p-2">
         {script.segments.map((seg) => (
           <Row
@@ -140,6 +159,8 @@ export function ScriptPanel({ script, loading, currentId, playableIds, readPhone
             current={seg.id === currentId}
             playable={playableIds.has(seg.id)}
             readPhonetics={readPhonetics}
+            guide={guides[seg.id]}
+            guideLang={guideScript}
             onSelect={onSelect}
           />
         ))}
