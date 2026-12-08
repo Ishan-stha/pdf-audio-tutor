@@ -31,6 +31,7 @@ character in a conversation the same voice. This app understands how a textbook 
   click any line on the page to start there, live highlight on the PDF
 - **Reading modes**: everything, French only, English only
 - **Shadowing**: hear each French line once, twice or three times, with a pause after each play to say it back
+- **Phrase cards**: the script panel shows a French phrase, its pronunciation and its meaning together in one card
 - **Pronunciation in Nepali** (beta, needs Piper): the script panel can write guides like *(bohN-zhoohr)* as बोँझुर. Turn it
   on under **Pronunciation guides** in the voice settings
 - **Neural voices** (optional): natural Piper voices that run on your computer, a male and a female voice per
