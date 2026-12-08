@@ -93,6 +93,11 @@ export function getPageScript(id: string, page: number, signal?: AbortSignal): P
   return request<PageScript>(`/books/${encodeURIComponent(id)}/pages/${page}`, { signal });
 }
 
+/** The page's pronunciation guides in another script, by segment id. `page` is 0-based. */
+export function getPronunciation(id: string, page: number, script: string, signal?: AbortSignal): Promise<Record<string, string>> {
+  return request<Record<string, string>>(`/books/${encodeURIComponent(id)}/pages/${page}/pronunciation/${encodeURIComponent(script)}`, { signal });
+}
+
 export function bookFileUrl(id: string): string {
   return `${BASE}/books/${encodeURIComponent(id)}/file`;
 }

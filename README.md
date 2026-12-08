@@ -31,6 +31,8 @@ character in a conversation the same voice. This app understands how a textbook 
   click any line on the page to start there, live highlight on the PDF
 - **Reading modes**: everything, French only, English only
 - **Shadowing**: hear each French line once, twice or three times, with a pause after each play to say it back
+- **Pronunciation in Nepali** (beta, needs Piper): the script panel can write guides like *(bohN-zhoohr)* as बोँझुर. Turn it
+  on under **Pronunciation guides** in the voice settings
 - **Neural voices** (optional): natural Piper voices that run on your computer, a male and a female voice per
   language, with the next lines prepared while one plays
 - **MP3 export**: save a range of pages as one MP3, read the way the player reads them
@@ -92,6 +94,15 @@ found 12 image-only pages, which go to OCR.
 - With both, the scanned sample page gives the same script as the original: speakers, genders, languages,
   headings and skipped pronunciation guides.
 
+### Pronunciation guides in Nepali
+
+Printed guides are written for English readers, so the app does not convert their letters. It takes the French phrase
+before the guide, gets its sounds (IPA) from the espeak-ng that comes with Piper, and writes those in Nepali with a table
+checked by a fluent reader (`backend/app/nepali.py`). The printed guide is compared with the French by sound, which shows
+the words it belongs to and how they are linked: *comment allez-vous* is कोमाँ तालेभु, with the t that espeak leaves out.
+On 111 pages of *French For Dummies* this worked for 1,014 of 1,048 guides; the others stay as printed. The spellings are
+approximate, because Nepali has no letters for some French sounds. Another script needs one more table.
+
 ### Neural voices and MP3 export
 
 Browser voices differ from one browser to the next, and some have no French voice at all. For the same natural
@@ -115,7 +126,8 @@ French, Kathleen and Joe in English; all voices and their licences are listed in
   lines and longer ones between pages. It needs no ffmpeg.
 
 Piper is licensed under GPL-3.0, while this app is MIT: the app does not include or import Piper, it runs Piper's
-own command-line program as a separate process, and only if you install it yourself.
+own command-line program as a separate process, and only if you install it yourself. The one file that does import
+Piper, `backend/helpers/espeak_ipa.py`, is a small program of its own under GPL-3.0-or-later, also run as a separate process.
 
 On Windows with Anaconda Python, onnxruntime 1.21 and newer crash on import; `requirements-tts.txt` installs 1.20.1
 on Windows for that reason. If the settings say Piper failed to start, run `pip install "onnxruntime<1.21"`.
@@ -198,6 +210,6 @@ machine (`backend/data/`, ignored by git). The demo uses an original sample less
 
 ## License
 
-The code in this repository is MIT. It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is AGPL-3.0 (or
+The code in this repository is MIT, except `backend/helpers/espeak_ipa.py` (GPL-3.0-or-later). It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is AGPL-3.0 (or
 commercial): if you run the app for others over a network, or distribute it together with PyMuPDF, you must offer them
 the source code of what you run. Piper, if you install it, is GPL-3.0 and runs as a separate program.
