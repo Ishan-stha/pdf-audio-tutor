@@ -22,8 +22,9 @@ character in a conversation the same voice. This app understands how a textbook 
 
 - Reads **every line of every page**, in order, with a voice that matches each piece's language
 - Uses the book's **typography**: bold means target language, italic means translation, and plain text in
-  brackets after a French phrase is a pronunciation guide, which gets skipped
-- **Dialogues**: finds speaker labels ("Marc:"), works out each speaker's gender from names, titles
+  brackets after a French phrase is a pronunciation guide, which gets skipped. Short guides printed without
+  brackets under a bold phrase (*poohr suh swahr.*) are recognised by their spelling and skipped too
+- **Dialogues**: finds speaker labels ("Marc:", and roles like "La serveuse:"), works out each speaker's gender from names, titles
   ("Madame Rivet"), context ("his wife Christine") and French agreement ("Enchant**ée**"), and keeps a
   voice per character, even across page breaks. A **Speakers** panel shows each guess and why, and lets you
   correct it for the whole book
@@ -78,7 +79,7 @@ flowchart LR
 ```
 
 On *French For Dummies* (480 pages) the parser processes the whole book in about 7.5 s (16 ms per page) with no
-errors. It produced about 10,500 English and 7,100 French segments, skipped 4,800 pronunciation guides, and
+errors. It produced about 10,900 English and 7,000 French segments, skipped 5,100 pronunciation guides, and
 found 12 image-only pages, which go to OCR.
 
 ### Computer vision for scanned pages
@@ -116,7 +117,7 @@ pip install -r requirements-tts.txt   # about 160 MB (Piper, onnxruntime, lameen
 ```
 
 Restart the server, open **Voice settings**, choose **Neural voices (Piper, offline)** and click **Install** for
-each voice you want (about 60–75 MB each, downloaded once from Hugging Face). The defaults are Siwis and Gilles in
+each voice you want (about 60–75 MB each, downloaded once from Hugging Face). The defaults are Siwis and Pierre in
 French, Kathleen and Joe in English; all voices and their licences are listed in [docs/voices.md](docs/voices.md).
 
 - Dialogue characters get the female or male voice of their language; other lines get the voice you pick as narrator.

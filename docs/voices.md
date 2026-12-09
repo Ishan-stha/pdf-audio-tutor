@@ -14,9 +14,9 @@ repository. The licence is the one the model card gives for the voice's training
 | Voice | Language | Gender | Quality | Licence | Size | Default | Model card |
 |---|---|---|---|---|---|---|---|
 | Siwis | French (France) | female | medium | CC BY 4.0 | 63 MB | yes | [fr_FR-siwis-medium](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/fr/fr_FR/siwis/medium/MODEL_CARD) |
-| Gilles | French (France) | male | low (16 kHz) | CC0 | 63 MB | yes | [fr_FR-gilles-low](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/fr/fr_FR/gilles/low/MODEL_CARD) |
+| Gilles | French (France) | male | low (16 kHz) | CC0 | 63 MB | | [fr_FR-gilles-low](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/fr/fr_FR/gilles/low/MODEL_CARD) |
 | Jessica (UPMC) | French (France) | female | medium | CC BY-SA 4.0 | 77 MB | | [fr_FR-upmc-medium](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/fr/fr_FR/upmc/medium/MODEL_CARD), speaker 0 |
-| Pierre (UPMC) | French (France) | male | medium | CC BY-SA 4.0 | 77 MB | | same model, speaker 1 |
+| Pierre (UPMC) | French (France) | male | medium | CC BY-SA 4.0 | 77 MB | yes | same model, speaker 1 |
 | Kathleen | English (US) | female | medium | CC0 | 63 MB | yes | [en_US-kathleen-medium](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/en/en_US/kathleen/medium/MODEL_CARD) |
 | Kristin | English (US) | female | medium | Public domain | 64 MB | | [en_US-kristin-medium](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/en/en_US/kristin/medium/MODEL_CARD) |
 | LJ Speech | English (US) | female | medium | Public domain | 64 MB | | [en_US-ljspeech-medium](https://huggingface.co/rhasspy/piper-voices/blob/0e65c26a78e9a841beb05f417d0240aca74d38cb/en/en_US/ljspeech/medium/MODEL_CARD) |
@@ -28,10 +28,13 @@ repository. The licence is the one the model card gives for the voice's training
 
 Notes:
 
-- The defaults use the most permissive licences: public domain, CC0 or CC BY. CC BY 4.0 voices (Siwis, Cori) ask for
-  credit to the dataset's authors if you publish audio made with them. Jessica and Pierre (UPMC) are CC BY-SA 4.0
-  (share-alike); Pierre is offered because the only other medium-quality French male voice, `tom`, is AGPL;
-  Gilles, the default French male voice, is CC0 but trained at 16 kHz, so it sounds less clear.
+- The defaults use permissive licences: public domain, CC0, CC BY or, for Pierre, CC BY-SA. CC BY 4.0 voices (Siwis,
+  Cori) ask for credit to the dataset's authors if you publish audio made with them. Jessica and Pierre (UPMC) are
+  CC BY-SA 4.0 (share-alike) too. Pierre is the default French male voice because the only other medium-quality one,
+  `tom`, is AGPL.
+- Gilles (CC0) was the default French male voice until December 2026. It is trained at 16 kHz, its phoneme table has
+  no nasal mark, so *bientôt* loses its nasal vowel, and it stretches short lines: *À bientôt !* took 2.3 to 5.7
+  seconds instead of about one. It is still offered for those who chose it.
 - The gender comes from the model card or the dataset (Nabu Casa's [voice-datasets](https://github.com/OHF-Voice/voice-datasets)
   for Joe, Mike and Kathleen, all CC0).
 - Not offered, because of their licences: `fr_FR-tom` (AGPL), `en_US-ryan` and `en_US-hfc_*` (non-commercial),

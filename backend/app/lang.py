@@ -69,6 +69,24 @@ def respell_ratio(text: str) -> float:
     return sum(1 for w in words if RESPELL.search(w)) / len(words)
 
 
+# English words that respellings never use but short English text after a French word does: "to see", "they are".
+ENGLISH_WORDS = frozenset("""
+a an the and or of to in on at by for from with as is are was be it its this that these those you your he she we
+they them his her my our not can will means mean word words
+""".split())
+
+
+def guide_like(text: str) -> bool:
+    """Whether text without brackets reads as a respelled pronunciation, also when it is too short to score:
+    "poohr suh swahr.", "ey luh shah?", "tew dohr"."""
+    words = WORD.findall(text)
+    if not words or respell_ratio(text) < 0.5:
+        return False
+    if sum(1 for w in words if w[0].islower()) < len(words) / 2:  # guides are lowercase: not "AWiley Brand"
+        return False
+    return not any(p.lower() in ENGLISH_WORDS for w in words for p in re.split(r"[-'’]", w))
+
+
 def phonetic_score(text: str) -> float:
     """0..1: how much `text` looks like a respelled pronunciation guide."""
     words = WORD.findall(text)

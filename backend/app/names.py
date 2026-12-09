@@ -1,7 +1,7 @@
 """Guess a dialogue speaker's gender from names and context.
 
 Order of evidence, strongest first:
-1. A title next to the name in the scene: "Madame Rivet", "Mr. Sauval".
+1. A title next to the name in the scene: "Madame Rivet", "Mr. Sauval", or the article of a role: "La serveuse".
 2. A relationship noun pointing at the name: "his wife, Christine".
 3. Common first-name lists (French and English).
 4. Grammatical agreement in what the speaker says: "Enchantée" is said by a woman.
@@ -64,6 +64,11 @@ def guess_gender(name: str, context: str = "", utterances: list[str] | None = No
         return "f", "title in label"
     if re.match(MALE_TITLES + r"(?:\s|$)", name, re.I):
         return "m", "title in label"
+    # A role after a French article: "La serveuse", "Le boulanger". Not "La Fontaine", a name.
+    if re.match(r"(?:La|Une)\s+[a-zà-ÿ]", name):
+        return "f", "article in label"
+    if re.match(r"(?:Le|Un)\s+[a-zà-ÿ]", name):
+        return "m", "article in label"
 
     if context and words:
         for pat, g in ((FEMALE_TITLES, "f"), (MALE_TITLES, "m")):
