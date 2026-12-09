@@ -4,7 +4,14 @@
  */
 import assert from 'node:assert/strict';
 import { buildQueue, chunkText, startIndexFor, type QueueOptions } from '../src/player/queue.ts';
-import { SpeakerVoiceMap, bestVoice, langTag, voiceGender, type VoiceLike } from '../src/player/voices.ts';
+import {
+  SpeakerVoiceMap,
+  bestVoice,
+  characterGenderBesides,
+  langTag,
+  voiceGender,
+  type VoiceLike,
+} from '../src/player/voices.ts';
 import { cleanOverrides, genderWithOverrides as effectiveGender, speakerKey } from '../src/player/speakerRules.ts';
 import {
   LruMap,
@@ -120,6 +127,11 @@ test('voiceGender recognises known names', () => {
   assert.equal(voiceGender(voices[6]!, 'en'), 'm');
   assert.equal(voiceGender(v('Amelie', 'fr-CA'), 'fr'), 'f');
 });
+test('a character of unknown gender gets the other gender than the narrator voice', () => {
+  assert.equal(characterGenderBesides(voices[0]!, 'fr'), 'm'); // narrator Denise
+  assert.equal(characterGenderBesides(voices[1]!, 'fr'), 'f'); // narrator Paul
+  assert.equal(characterGenderBesides(v('Voice 3', 'fr-FR'), 'fr'), null); // narrator gender unknown
+});
 test('speakers get distinct, stable voices', () => {
   const map = new SpeakerVoiceMap<VoiceLike>();
   const ctx = { voices, defaultVoice: bestVoice(voices, 'fr') };
@@ -177,6 +189,9 @@ test('neural: voice by gender, narrator for other lines, defaults and fallbacks'
   assert.equal(id(pickNeuralVoice('fr', 'm', bad, catalog)), 'fr-m'); // unknown -> default
   assert.equal(id(pickNeuralVoice('it', 'f', {}, catalog)), 'only-it'); // no female voice: the other gender
   assert.equal(pickNeuralVoice('de', 'f', {}, catalog), null);
+  // A character of unknown gender never gets the narrator's voice (PER-43).
+  assert.equal(id(pickNeuralVoice('fr', null, {}, catalog, true)), 'fr-m'); // narrator female -> male
+  assert.equal(id(pickNeuralVoice('fr', null, prefs, catalog, true)), 'fr-f'); // narrator male -> female
 });
 test('neural: saved settings are cleaned', () => {
   assert.deepEqual(cleanNeuralSettings(null), { engine: 'browser', voices: {} });

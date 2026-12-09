@@ -95,12 +95,13 @@ def gender_for(seg: Segment, script: PageScript, overrides: dict[str, Gender]) -
     return detected
 
 
-def pick_voice(lang: str, gender: Gender | None, prefs: dict[str, LangVoices]) -> str | None:
-    """Piper voice id for a line: the character's gender, or the narrator's for other lines.
+def pick_voice(lang: str, gender: Gender | None, prefs: dict[str, LangVoices], character: bool = False) -> str | None:
+    """Piper voice id for a line: the character's gender, or the narrator's for other lines. A character
+    of unknown gender gets the other gender than the narrator, so they never sound like the narrator.
     The user's choice when it is a valid voice for this language, else the default; None when
-    there is no Piper voice for the language at all."""
+    there is no Piper voice for the language at all. Same rule as pickNeuralVoice in neural.ts."""
     p = prefs.get(lang) or LangVoices()
-    g: Gender = gender or p.narrator
+    g: Gender = gender or (("m" if p.narrator == "f" else "f") if character else p.narrator)
     chosen = p.f if g == "f" else p.m
     v = VOICES.get(chosen) if chosen else None
     if v and v.lang == lang:
@@ -117,7 +118,7 @@ def page_lines(script: PageScript, book: Book, opts: ExportOptions) -> tuple[lis
     for seg in build_queue(script.segments, opts.mode, opts.read_phonetics, book.base_lang, book.target_lang):
         lang = primary_lang(seg.lang)
         gender = gender_for(seg, script, opts.genders) if seg.speaker else None
-        voice = pick_voice(lang, gender, opts.voices)
+        voice = pick_voice(lang, gender, opts.voices, character=bool(seg.speaker))
         if voice is None:
             skipped += 1
         else:

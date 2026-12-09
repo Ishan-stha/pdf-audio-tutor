@@ -26,7 +26,16 @@ import { isShadowLine, shadowStep, type ShadowTimes } from './shadow';
 import { effectiveGender, useSpeakers } from './speakers';
 import { loadPosition, savePosition } from './storage';
 import { pushNotice, SPEEDS, usePageScripts, usePlayer, type VoiceSettings } from './store';
-import { bestVoice, findVoice, langTag, languageName, SpeakerVoiceMap, voicesFor, type VoicePick } from './voices';
+import {
+  bestVoice,
+  characterGenderBesides,
+  findVoice,
+  langTag,
+  languageName,
+  SpeakerVoiceMap,
+  voicesFor,
+  type VoicePick,
+} from './voices';
 
 const get = usePlayer.getState;
 const set = usePlayer.setState;
@@ -151,7 +160,8 @@ function voiceFor(seg: Segment): VoicePick<SpeechSynthesisVoice> {
   const lang = primaryLang(seg.lang);
   const def = defaultVoiceFor(lang);
   if (!seg.speaker) return { voice: def, pitch: 1 };
-  const gender = genderFor(seg);
+  // A character of unknown gender gets a voice unlike the narrator's (the default voice).
+  const gender = genderFor(seg) ?? (def ? characterGenderBesides(def, lang) : null);
   let override: SpeechSynthesisVoice | null = null;
   if (book && lang === primaryLang(book.target_lang)) {
     if (gender === 'm') override = findVoice(voices, voiceSettings.targetMale);
@@ -174,7 +184,7 @@ function neuralVoiceFor(seg: Segment, quiet = false): TtsVoice | null {
   neural.maxText = catalog.max_text;
   // genderFor() includes the user's corrections from the Speakers panel.
   const gender = seg.speaker ? genderFor(seg) : null;
-  const voice = pickNeuralVoice(seg.lang, gender, settings.voices, catalog.voices);
+  const voice = pickNeuralVoice(seg.lang, gender, settings.voices, catalog.voices, !!seg.speaker);
   if (!voice) return null;
   if (!voice.installed) {
     if (!quiet && !warnedNeural.has(voice.id)) {

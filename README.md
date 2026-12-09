@@ -24,9 +24,11 @@ character in a conversation the same voice. This app understands how a textbook 
 - Uses the book's **typography**: bold means target language, italic means translation, and plain text in
   brackets after a French phrase is a pronunciation guide, which gets skipped. Short guides printed without
   brackets under a bold phrase (*poohr suh swahr.*) are recognised by their spelling and skipped too
-- **Dialogues**: finds speaker labels ("Marc:", and roles like "La serveuse:"), works out each speaker's gender from names, titles
-  ("Madame Rivet"), context ("his wife Christine") and French agreement ("Enchant**ée**"), and keeps a
-  voice per character, even across page breaks. A **Speakers** panel shows each guess and why, and lets you
+- **Dialogues**: finds speaker labels ("Marc:", and roles like "La serveuse:"), works out each speaker's gender from names
+  and short forms ("Mike"), titles ("Madame Rivet"), roles ("L’employ**ée**"), context ("his wife Christine", "Robin waits
+  at the station. *She* …") and French agreement ("Enchant**ée**"), and keeps a voice per character, even across page breaks.
+  A short line of story between two turns, set in larger type than the dialogue, ends the turn. A character whose
+  gender stays unknown gets a voice unlike the narrator's. A **Speakers** panel shows each guess and why, and lets you
   correct it for the whole book
 - **Player**: play/pause, previous/next line, previous/next page, jump to page, 0.5×–2× speed, repeat line,
   click any line on the page to start there, live highlight on the PDF
@@ -121,6 +123,7 @@ each voice you want (about 60–75 MB each, downloaded once from Hugging Face). 
 French, Kathleen and Joe in English; all voices and their licences are listed in [docs/voices.md](docs/voices.md).
 
 - Dialogue characters get the female or male voice of their language; other lines get the voice you pick as narrator.
+  A character of unknown gender gets the other gender than the narrator, so they never sound like the narrator.
 - Synthesized lines are cached on disk (500 MB by default, `PDF_AUDIO_TTS_CACHE_MB`), so a line is only made once.
 - On a laptop CPU Piper reads 8–14 seconds of speech per second of work, and the player prepares the next three
   lines while one plays, so there is no gap. If Piper fails, the player falls back to browser voices.

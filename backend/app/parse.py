@@ -25,7 +25,7 @@ from . import lang as L
 from .models import PageScript, Segment, Speaker
 from .names import guess_gender
 
-PARSER_VERSION = 3  # raise it when the segments of a page can change, so saved pages are read again (store.py)
+PARSER_VERSION = 4  # raise it when the segments of a page can change, so saved pages are read again (store.py)
 
 NAME_WORD = r"[A-ZÀ-Ý][\w’'.\-]*"
 # A role after an article is a speaker too: "La serveuse:", "Le boulanger:".
@@ -84,6 +84,7 @@ class Carry:
     """Dialogue state handed from one page to the next."""
     speaker: str | None = None
     genders: dict[str, str | None] = field(default_factory=dict)
+    label_size: float | None = None  # type size of the dialogue's speaker labels
 
 
 def _style(span: dict) -> tuple[bool, bool]:
@@ -401,28 +402,45 @@ def _classify(runs: list[Run], base: str, target: str, langs: tuple[str, ...]) -
         prev_lang = r.lang
 
 
-def _dialogue(runs: list[Run], carry: Carry, base: str) -> tuple[str | None, dict[str, str]]:
-    """Attach runs to speakers. Returns the speaker at page end and each speaker's scene context."""
+def _size(r: Run) -> float:
+    sizes = sorted(c.size for c in r.chars if c.bbox is not None)
+    return sizes[len(sizes) // 2] if sizes else 0.0
+
+
+# Narration set this much larger than the speaker labels is not part of the dialogue.
+NARRATION_SIZE_RATIO = 1.08
+# How much of the story before a speaker's first line is searched for clues to their gender.
+SCENE_CHARS = 600
+
+
+def _dialogue(runs: list[Run], carry: Carry, base: str) -> tuple[str | None, dict[str, str], float | None]:
+    """Attach runs to speakers. Returns the speaker at page end, each speaker's scene context and the labels' type size."""
     speaker = carry.speaker
+    label_size = carry.label_size
     context: dict[str, str] = {}
     narration: list[str] = []
     for r in runs:
         if r.kind == "speaker":
             speaker = r.text.strip().rstrip(":").strip()
-            context.setdefault(speaker, " ".join(narration[-4:]))
+            label_size = _size(r) or label_size
+            context.setdefault(speaker, " ".join(narration)[-SCENE_CHARS:])
             continue
         if r.kind == "heading":
             speaker = None
             narration.append(r.text)
             continue
-        long_narration = r.lang == base and not r.italic and r.kind == "text" and L.letters(r.text) >= 80
-        if long_narration:
+        plain = r.lang == base and not r.italic and r.kind == "text"
+        long_narration = plain and L.letters(r.text) >= 80
+        # Many books set dialogue in smaller type than the story around it: then a short line of story
+        # ("Later, the cat comes back in.") ends the turn too.
+        larger = plain and not r.bold and label_size is not None and _size(r) > label_size * NARRATION_SIZE_RATIO
+        if long_narration or larger:
             speaker = None
         if speaker:
             r.speaker = speaker
         else:
             narration.append(r.text)
-    return speaker, context
+    return speaker, context, label_size
 
 
 def _phrase_start(runs: list[Run], guide: int, target: str) -> int | None:
@@ -684,7 +702,7 @@ def parse_page(
     if ocr_page:
         runs = _split_by_language(runs, langs)
     _classify(runs, base, target, langs)
-    end_speaker, context = _dialogue(runs, carry, base)
+    end_speaker, context, label_size = _dialogue(runs, carry, base)
     _cards(runs, base, target, langs)
     runs = _merge(runs)
 
@@ -702,6 +720,13 @@ def parse_page(
             g, why = guess_gender(name, context.get(name, ""), said.get(name))
         genders[name] = g
         speakers.append(Speaker(name=name, gender=g, reason=why))
+    # "Rivet:" next to "Madame Rivet:" is the same person (only when all speakers of that name agree).
+    for s in speakers:
+        if s.gender is None:
+            same = {g for other, g in genders.items() if g and other != s.name and other.split()[-1] == s.name.split()[-1]}
+            if len(same) == 1:
+                s.gender = genders[s.name] = same.pop()
+                s.reason = "same surname"
 
     n = 0
     for r in runs:
@@ -727,4 +752,4 @@ def parse_page(
             n += 1
     script.speakers = speakers
     script.end_speaker = end_speaker
-    return script, Carry(end_speaker, genders)
+    return script, Carry(end_speaker, genders, label_size)

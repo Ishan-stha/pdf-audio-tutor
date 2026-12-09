@@ -202,7 +202,8 @@ def get_page(book_id: str, n: int, books: Path | None = None) -> PageScript:
 def _parse(doc: pymupdf.Document, d: Path, n: int, carry: Carry, args: dict) -> dict:
     """Read a page from the PDF, in the form it is saved in."""
     script, end = parse_page(doc, n, carry, **args)
-    out = {"parser": PARSER_VERSION, "script": script.model_dump(), "carry": {"speaker": end.speaker, "genders": end.genders}}
+    out = {"parser": PARSER_VERSION, "script": script.model_dump(),
+           "carry": {"speaker": end.speaker, "genders": end.genders, "label_size": end.label_size}}
     if script.needs_ocr:
         out["ocr"] = _ocr_engine()
     # A page of an older parser can hold text from a scan or a picture. While no OCR engine is available, keep that.
@@ -226,7 +227,7 @@ def _read_page(d: Path, n: int) -> PageScript:
         carry = Carry()
         if n > 0:
             prev = _cached(d, n - 1) or _parse(doc, d, n - 1, Carry(), args)
-            carry = Carry(prev["carry"]["speaker"], prev["carry"]["genders"])
+            carry = Carry(prev["carry"]["speaker"], prev["carry"]["genders"], prev["carry"].get("label_size"))
         out = _parse(doc, d, n, carry, args)
     if out.get("parser") == PARSER_VERSION:
         save_json(d / "pages" / f"{n}.json", out)

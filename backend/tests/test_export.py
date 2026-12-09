@@ -67,6 +67,9 @@ def test_pick_voice():
     assert export.pick_voice("fr", "m", prefs) == "fr_FR-upmc-medium-pierre"
     assert export.pick_voice("fr", None, prefs) == "fr_FR-upmc-medium-pierre"  # narrator is male here
     assert export.pick_voice("en", None, {}) == tts.default_voice("en", "f").id  # narrator defaults to female
+    # A character of unknown gender never gets the narrator's voice (PER-43).
+    assert export.pick_voice("fr", None, {}, character=True) == tts.default_voice("fr", "m").id
+    assert export.pick_voice("fr", None, prefs, character=True) == tts.default_voice("fr", "f").id
     # A choice that is unknown or in another language falls back to the default.
     bad = {"fr": export.LangVoices(f="en_US-kathleen-medium", m="nope")}
     assert export.pick_voice("fr", "f", bad) == tts.default_voice("fr", "f").id
