@@ -115,13 +115,16 @@ def loose(script):
     return [s.text for s in script.segments if s.group is None and s.kind != "speaker"]
 
 
-def read(*paragraphs, carry=None, base="en", target="fr"):
-    """Parse a page with these paragraphs (HTML), each far enough from the next to be its own block."""
+def read(*paragraphs, carry=None, base="en", target="fr", body=None):
+    """Parse a page with these paragraphs (HTML), each far enough from the next to be its own block.
+    A paragraph given as (html, size) is set in that type size instead of 12px. The body text size is
+    the first paragraph's, unless given."""
     with pymupdf.open() as doc:
         page = doc.new_page(height=1000)
         for i, p in enumerate(paragraphs):
-            page.insert_htmlbox(pymupdf.Rect(50, 50 + i * 60, 560, 100 + i * 60), f'<p style="font-size:12px">{p}</p>')
-        body = page.get_text("dict")["blocks"][0]["lines"][0]["spans"][0]["size"]
+            p, size = p if isinstance(p, tuple) else (p, 12)
+            page.insert_htmlbox(pymupdf.Rect(50, 50 + i * 60, 560, 100 + i * 60), f'<p style="font-size:{size}px">{p}</p>')
+        body = body or page.get_text("dict")["blocks"][0]["lines"][0]["spans"][0]["size"]
         return parse_page(doc, 0, carry, base=base, target=target, body_size=body, ocr=False)[0]
 
 
@@ -349,6 +352,40 @@ def test_label_after_an_article_that_is_not_a_speaker():
     assert [s.text for s in p.segments if s.kind == "speaker"] == ["Marc", "Sophie"]
 
 
+# --- narration between turns (PER-43) -----------------------------------------------------
+
+def small(html):
+    """A dialogue line set smaller than the story around it, as many textbooks do."""
+    return (html, 10)
+
+
+def test_short_narration_in_larger_type_ends_the_turn():
+    p = read(small("<b>Sophie:</b>"), small("<b>Un café.</b>"), small("(uhN kah-fey.)"), small("<i>A coffee.</i>"),
+             "Later, the cat comes back in.",
+             small("<b>Le serveur:</b>"), small("<b>Voilà.</b>"), small("(vwah-lah.)"), small("<i>Here you are.</i>"), body=12)
+    assert find(p, "A coffee.").speaker == "Sophie"
+    later = find(p, "Later, the cat comes back in.")
+    assert (later.kind, later.speaker) == ("text", None)
+    assert find(p, "Voilà.").speaker == "Le serveur"
+
+
+def test_short_narration_in_larger_type_ends_a_turn_from_the_page_before():
+    p = read(small("<b>Voilà.</b>"), "Later, the cat comes back in.", carry=Carry("Sophie", {"Sophie": "f"}, label_size=10), body=12)
+    assert find(p, "Voilà.").speaker == "Sophie"
+    later = find(p, "Later, the cat comes back in.")
+    assert (later.kind, later.speaker) == ("text", None)
+
+
+def test_plain_line_in_the_type_of_the_dialogue_stays_in_the_turn():
+    p = read(small("<b>Sophie:</b>"), small("<b>Un café.</b>"), small("A coffee."), small("<b>Thomas:</b>"), small("<b>Oui.</b>"), body=12)
+    assert find(p, "A coffee.").speaker == "Sophie"
+
+
+def test_speaker_named_by_surname_only_takes_the_gender_of_the_titled_one():
+    p = read("<b>Mr. Zorglub:</b>", "<b>Bonjour.</b>", "<b>Zorglub:</b>", "<b>Une chambre, s’il vous plaît.</b>")
+    assert {s.name: (s.gender, s.reason) for s in p.speakers}["Zorglub"] == ("m", "same surname")
+
+
 @pytest.mark.parametrize("after", ["(ah-bah). ", "(ah-bah): ", "(the stool) ", "stool "])
 def test_cards_take_linear_time(after, monkeypatch):
     """A crafted page must not keep the server busy: twice the text is about twice the work."""
@@ -456,6 +493,19 @@ def test_scanned_page_needs_ocr_when_ocr_is_off(pages):
     ("La serveuse", "", None, "f"),
     ("Le boulanger", "", ["Je suis désolée."], "m"),  # the article of the role is stronger evidence
     ("La Fontaine", "", None, None),  # a name, not an article and a role
+    # PER-43: everyday short forms, roles as the label, and what the scene says.
+    ("Mike", "", None, "m"),
+    ("Judy", "", None, "f"),
+    ("Girl", "", None, "f"),
+    ("Boy", "", None, "m"),
+    ("L’employée", "", None, "f"),
+    ("L’employé", "", None, "m"),
+    ("L’artiste", "", None, None),
+    ("Captain", "", None, None),
+    ("Odile", "Odile calls her cousin. Claire and her husband Paul invite Odile for dinner.", None, "f"),  # Paul is the husband
+    ("Robin", "Robin waits at the station with a big bag. She checks her ticket again.", None, "f"),
+    ("Zed", "Zed waits while Madame Rivet reads the letter. She smiles.", None, None),  # "she" is Madame Rivet
+    ("Zed", "Zed waves. Then the children sing. Later he leaves.", None, None),  # too far from the name
 ])
 def test_guess_gender(name, context, said, expected):
     assert guess_gender(name, context, said)[0] == expected

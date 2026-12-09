@@ -9,7 +9,7 @@ function SpeakerRow({ speaker }: { speaker: Speaker }) {
   const override = useSpeakers((s) => s.overrides[speakerKey(speaker.name)] ?? null);
   const autoLabel = speaker.gender
     ? `Auto: ${GENDER_NAME[speaker.gender]} (${speaker.reason ?? 'no clue found'})`
-    : 'Auto: unknown, uses the default voice';
+    : 'Auto: unknown, a voice unlike the narrator';
   return (
     <li className="flex min-h-11 items-center justify-between gap-3 py-1">
       <label htmlFor={id} className="min-w-0 truncate text-sm font-semibold text-metro dark:text-metro-light">

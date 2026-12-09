@@ -116,6 +116,12 @@ export function voiceGender(voice: VoiceLike, code: string): Gender | null {
   return null;
 }
 
+/** For a character of unknown gender: the other gender than the narrator's voice, null when that is unknown too. */
+export function characterGenderBesides(narrator: VoiceLike, code: string): Gender | null {
+  const g = voiceGender(narrator, code);
+  return g === 'f' ? 'm' : g === 'm' ? 'f' : null;
+}
+
 export type VoicePick<V extends VoiceLike> = { voice: V | null; pitch: number };
 
 const PITCH_VARIANTS = [1, 0.85, 1.15, 0.93, 1.07];

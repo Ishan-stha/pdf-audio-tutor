@@ -78,21 +78,27 @@ export function defaultNeuralVoice(voices: readonly TtsVoice[], lang: string, ge
   return voices.find((v) => v.lang === code && v.gender === gender && v.default) ?? null;
 }
 
+export function otherGender(g: Gender): Gender {
+  return g === 'f' ? 'm' : 'f';
+}
+
 /**
  * The Piper voice for a line: the dialogue character's gender, or the narrator's
- * gender for lines without a character (or whose gender is unknown). The user's
- * choice when it is a voice of this language, else the default; null when no
- * Piper voice speaks the language.
+ * gender for lines without a character. A character whose gender is unknown gets
+ * the other gender than the narrator, so they never sound like the narrator. The
+ * user's choice when it is a voice of this language, else the default; null when
+ * no Piper voice speaks the language. Same rule as pick_voice in export.py.
  */
 export function pickNeuralVoice(
   lang: string,
   gender: Gender | null,
   prefs: Record<string, NeuralLangPrefs>,
   voices: readonly TtsVoice[],
+  character = false,
 ): TtsVoice | null {
   const code = primaryLang(lang);
   const p = prefs[code] ?? DEFAULT_LANG_PREFS;
-  const g: Gender = gender ?? p.narrator;
+  const g: Gender = gender ?? (character ? otherGender(p.narrator) : p.narrator);
   const chosenId = g === 'f' ? p.f : p.m;
   const chosen = chosenId ? voices.find((v) => v.id === chosenId) : undefined;
   if (chosen && chosen.lang === code) return chosen;
