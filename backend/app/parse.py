@@ -25,9 +25,13 @@ from . import lang as L
 from .models import PageScript, Segment, Speaker
 from .names import guess_gender
 
-PARSER_VERSION = 2  # raise it when the segments of a page can change, so saved pages are read again (store.py)
+PARSER_VERSION = 3  # raise it when the segments of a page can change, so saved pages are read again (store.py)
 
-SPEAKER_LABEL = re.compile(r"^\s*((?:[A-ZÀ-Ý][\w’'.\-]*)(?:\s+[A-ZÀ-Ý][\w’'.\-]*){0,2})\s*:\s*")
+NAME_WORD = r"[A-ZÀ-Ý][\w’'.\-]*"
+# A role after an article is a speaker too: "La serveuse:", "Le boulanger:".
+ROLE_ARTICLES = ("Le", "La", "Les", "Un", "Une")
+SPEAKER_LABEL = re.compile(
+    rf"^\s*({NAME_WORD}(?:\s+{NAME_WORD}){{0,2}}|(?:{'|'.join(ROLE_ARTICLES)})\s+[a-zà-ÿ][\w’'\-]*(?:\s+{NAME_WORD})?)\s*:\s*")
 NOT_SPEAKERS = {
     "note", "tip", "remember", "warning", "example", "examples", "answer", "answers", "question", "key",
     "exercise", "chapter", "part", "figure", "table", "source", "audio", "track", "words", "translation",
@@ -270,10 +274,20 @@ def _mark_speaker_labels(blocks: list[list[Char]], require_bold: bool = True) ->
                 while j < len(chars) and chars[j].line == chars[i].line:
                     j += 1
                 text = "".join(c.c for c in chars[i:j])
+                if text.strip() in ROLE_ARTICLES and j < len(chars):
+                    # A narrow column breaks a role after its article: "Le" / "boulanger:".
+                    k = j
+                    while k < len(chars) and chars[k].line == chars[j].line:
+                        k += 1
+                    joined = text + "".join(c.c for c in chars[j:k])
+                    if SPEAKER_LABEL.match(joined):
+                        text, j = joined, k
                 m = SPEAKER_LABEL.match(text)
                 if m and (chars[i].bold or not require_bold) and not any(ch.isdigit() for ch in m.group(1)):
                     name = m.group(1)
-                    if name.split()[0].lower().strip(".") not in NOT_SPEAKERS and len(name) <= 30:
+                    words = name.split()
+                    head = words[1] if words[0] in ROLE_ARTICLES and len(words) > 1 else words[0]
+                    if head.lower().strip(".") not in NOT_SPEAKERS and len(name) <= 30:
                         for k in range(i, i + m.end()):
                             chars[k].speaker_label = True
                         found += 1
@@ -332,9 +346,28 @@ def _runs(blocks: list[list[Char]], body: float, heading_ratio: float = 1.12, sp
     return out
 
 
+def _guide_length(text: str) -> int:
+    """How much of plain text after a bold phrase is the phrase's pronunciation guide: all of it, the sentences
+    before an English meaning in the same type ("wee, vwah-lah. Yes, there it is."), or nothing (0)."""
+    end = 0
+    for a, b in _sentences(text):
+        if not L.guide_like(text[a:b]):
+            break
+        end = b
+    rest = text[end:]
+    if end == 0 or L.letters(rest) == 0:
+        return len(text) if end else 0
+    # What follows must read as English, not as more of a guide the rules above missed.
+    return end if rest.strip()[0].isupper() and L.respell_ratio(rest) < 0.5 else 0
+
+
 def _classify(runs: list[Run], base: str, target: str, langs: tuple[str, ...]) -> None:
+    """Give each run a kind and a language. May split a run in two (a guide and its meaning), so `runs` can grow."""
     prev_lang = None
-    for r in runs:
+    i = 0
+    while i < len(runs):
+        r = runs[i]
+        i += 1
         t = r.text.strip()
         if r.chars and r.chars[0].speaker_label:
             r.kind, r.lang = "speaker", target
@@ -348,6 +381,18 @@ def _classify(runs: list[Run], base: str, target: str, langs: tuple[str, ...]) -
         if score >= 0.3 or (plain_paren_after_target and (score > 0 or L.respell_ratio(inner) >= 0.5)):
             r.kind, r.lang = "phonetic", target
             continue
+        # A guide without brackets, on its own line or after a space, right under a bold phrase. Short guides score
+        # too low above: "Pour ce soir." / "poohr suh swahr.", "Et le chat ?" / "ey luh shah?".
+        prev = runs[i - 2] if i > 1 else None
+        if (prev is not None and prev.bold and prev.kind == "text" and prev.lang == target
+                and not (r.paren or r.bold or r.italic or r.heading)):
+            cut = _guide_length(r.text)
+            if cut:
+                if cut < len(r.text):
+                    runs.insert(i, Run(r.chars[cut:], r.block, r.bold, r.italic, r.heading))
+                    r.chars = r.chars[:cut]
+                r.kind, r.lang = "phonetic", target
+                continue
         if r.heading:
             r.kind = "heading"
         is_label = inner.rstrip(":").strip().lower() in NOT_SPEAKERS

@@ -10,7 +10,8 @@ import shutil
 from . import export, ocr, pronounce, store, tts
 from .main import SAMPLE
 
-VOICES = [v.id for v in tts.VOICES.values() if v.default] + ["fr_FR-upmc-medium-pierre"]  # Pierre's model includes Jessica
+# The defaults (Pierre's model includes Jessica), and Gilles, the earlier default, for those who chose him.
+VOICES = [v.id for v in tts.VOICES.values() if v.default] + ["fr_FR-gilles-low"]
 
 
 def main() -> None:

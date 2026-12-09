@@ -271,7 +271,8 @@ def test_turn_in_several_blocks():
              "<b>Thomas:</b>", "<b>Je crois qu’il dort</b>", "<b>derrière le banc.</b> (zhuh krwah keel dohr deh-ryehr luh bahN.)",
              "<b>Le vendeur:</b>", "<b>Oui, derrière le banc.</b>", "(wee, deh-ryehr luh bahN, mah-dahm.)")
     assert [c[0] for c in cards(p)] == ["Bonjour ! Où est le chat ?", "Je crois qu’il dort derrière le banc.",
-                                        "Oui, derrière le banc."]  # without the label, which was not recognized
+                                        "Oui, derrière le banc."]
+    assert find(p, "Oui, derrière le banc.").speaker == "Le vendeur"
 
 
 def test_word_list_after_a_dialogue():
@@ -299,6 +300,53 @@ def test_cards_in_other_languages():
     assert find(p, "so heißt das Haus für Heu und Stroh").lang == "de"
     p = read("<b>the bucket</b> (ze beu-kett): le seau", "Voici les mots du jour.", base="fr", target="en")
     assert cards(p, "en", "fr") == [("the bucket", "ze beu-kett :", "le seau")]
+
+
+# --- guides without brackets -----------------------------------------------------------
+
+def test_short_guides_without_brackets_in_a_dialogue():
+    """Too short to score as a guide ("ey luh shah?" has no hyphen), but right under a bold phrase."""
+    p = read("<b>Sophie:</b>", "<b>Pour ce soir.</b>", "poohr suh swahr.", "<i>For tonight.</i>",
+             "<b>Thomas:</b>", "<b>Et le chat ?</b>", "ey luh shah?", "<i>And the cat?</i>")
+    for guide in ("poohr suh swahr.", "ey luh shah?"):
+        assert find(p, guide).kind == "phonetic", guide
+    assert cards(p) == [("Pour ce soir.", "poohr suh swahr.", "For tonight."), ("Et le chat ?", "ey luh shah?", "And the cat?")]
+
+
+def test_guide_without_brackets_in_a_word_list():
+    p = read("<b>tu dors</b> tew dohr <i>you sleep</i>", "<b>le seau</b> luh soh <i>the bucket</i>")
+    assert cards(p) == [("tu dors", "tew dohr", "you sleep"), ("le seau", "luh soh", "the bucket")]
+
+
+def test_guide_and_its_meaning_in_the_same_type():
+    p = read("<b>Marc:</b>", "<b>Oui, voilà.</b>", "wee, vwah-lah. Yes, there it is.", "<b>Sophie:</b>", "<b>Merci.</b>")
+    assert find(p, "wee, vwah-lah.").kind == "phonetic"
+    assert (find(p, "Yes, there it is.").kind, find(p, "Yes, there it is.").lang) == ("text", "en")
+
+
+@pytest.mark.parametrize("text", [
+    "Say <b>merci</b> to see them smile.", "<b>Bonjour</b> they say.", "<b>trois</b> means three.",
+    "<b>Le Monde</b> AWiley Brand", "<b>la fête</b> <i>party</i>",
+])
+def test_plain_english_after_a_bold_phrase_is_no_guide(text):
+    p = read(text)
+    assert not [s.text for s in p.segments if s.kind == "phonetic"]
+
+
+# --- speakers named by their role --------------------------------------------------------
+
+def test_role_after_an_article_is_a_speaker():
+    p = read("<b>La serveuse:</b>", "<b>Vous désirez ?</b>", "(vooh dey-zee-rey?)", "<i>What would you like?</i>",
+             "<b>Marc:</b>", "<b>Un thé.</b>", "(uhN tey.)", "<i>A tea.</i>",
+             "<b>Le<br>boulanger:</b>", "<b>Voilà.</b>", "(vwah-lah.)", "<i>Here you are.</i>")  # broken over two lines
+    assert {s.name: s.gender for s in p.speakers} == {"La serveuse": "f", "Marc": "m", "Le boulanger": "m"}
+    assert [s.text for s in p.segments if s.kind == "speaker"] == ["La serveuse", "Marc", "Le boulanger"]
+    assert find(p, "Vous désirez ?").speaker == "La serveuse" and find(p, "Voilà.").speaker == "Le boulanger"
+
+
+def test_label_after_an_article_that_is_not_a_speaker():
+    p = read("<b>Marc:</b>", "<b>Bonjour.</b>", "<b>La note:</b> this word is feminine.", "<b>Sophie:</b>", "<b>Salut.</b>")
+    assert [s.text for s in p.segments if s.kind == "speaker"] == ["Marc", "Sophie"]
 
 
 @pytest.mark.parametrize("after", ["(ah-bah). ", "(ah-bah): ", "(the stool) ", "stool "])
@@ -405,6 +453,9 @@ def test_scanned_page_needs_ocr_when_ocr_is_off(pages):
     ("Dominique", "", ["Enchantée !"], "f"),
     ("Dominique", "", ["Je suis désolé."], "m"),
     ("Zorglub", "", None, None),
+    ("La serveuse", "", None, "f"),
+    ("Le boulanger", "", ["Je suis désolée."], "m"),  # the article of the role is stronger evidence
+    ("La Fontaine", "", None, None),  # a name, not an article and a role
 ])
 def test_guess_gender(name, context, said, expected):
     assert guess_gender(name, context, said)[0] == expected

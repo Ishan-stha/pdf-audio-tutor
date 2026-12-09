@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import time
 
@@ -35,6 +36,13 @@ def test_catalog_has_both_genders_for_french_and_english():
             assert v is not None and v.lang == lang and v.gender == gender
     defaults = [(v.lang, v.gender) for v in tts.VOICES.values() if v.default]
     assert len(defaults) == len(set(defaults)), "one default per language and gender"
+
+
+def test_default_voices_are_not_low_quality():
+    """fr_FR-gilles-low (16 kHz) stretched short lines to several seconds and has no nasal vowels."""
+    for v in tts.VOICES.values():
+        if v.default:
+            assert v.quality != "low", v.id
 
 
 def test_catalog_is_pinned_and_permissive():
@@ -225,3 +233,14 @@ def test_api_speaks(piper):
     r = TestClient(app).post("/api/tts", json={"voice": "fr_FR-siwis-medium", "text": "Où est la bibliothèque ?"})
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content[:4] == b"RIFF"
     assert r.headers["x-tts-cache"] in {"hit", "miss"}
+
+
+@pytest.mark.parametrize("gender", ["f", "m"])
+def test_default_french_voices_say_short_lines_at_normal_length(piper, gender):
+    """Short dialogue lines stay short (about a second), and nasal vowels reach the voice: bientôt, bien."""
+    voice = tts.default_voice("fr", gender)
+    if not tts.is_installed(voice):
+        pytest.skip(f"{voice.id} is not installed")
+    assert "̃" in json.loads(tts.config_path(voice.model).read_text("utf-8"))["phoneme_id_map"]
+    for text in ["À bientôt !", "Oui.", "Merci !", "Parfait.", "Très bien."]:
+        assert tts.wav_seconds(tts.synthesize(voice.id, text).wav) < 1.8, text

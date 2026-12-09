@@ -99,9 +99,9 @@ VOICES: dict[str, Voice] = {
     v.id: v
     for v in [
         Voice("fr_FR-siwis-medium", "Siwis", "fr", "f", "medium", "CC BY 4.0", SIWIS, default=True),
-        Voice("fr_FR-gilles-low", "Gilles", "fr", "m", "low", "CC0", GILLES, default=True),
+        Voice("fr_FR-gilles-low", "Gilles", "fr", "m", "low", "CC0", GILLES),
         Voice("fr_FR-upmc-medium-jessica", "Jessica (UPMC)", "fr", "f", "medium", "CC BY-SA 4.0", UPMC, speaker=0),
-        Voice("fr_FR-upmc-medium-pierre", "Pierre (UPMC)", "fr", "m", "medium", "CC BY-SA 4.0", UPMC, speaker=1),
+        Voice("fr_FR-upmc-medium-pierre", "Pierre (UPMC)", "fr", "m", "medium", "CC BY-SA 4.0", UPMC, speaker=1, default=True),
         Voice("en_US-kathleen-medium", "Kathleen", "en", "f", "medium", "CC0", KATHLEEN, default=True),
         Voice("en_US-kristin-medium", "Kristin", "en", "f", "medium", "Public domain", KRISTIN),
         Voice("en_US-ljspeech-medium", "LJ Speech", "en", "f", "medium", "Public domain", LJSPEECH),
